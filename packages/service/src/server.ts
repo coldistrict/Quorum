@@ -434,9 +434,10 @@ export function createCollabServer(options: CollabServerOptions) {
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-    const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
     try {
       if (!validHost(request)) throw new Error("HOST_REJECTED");
+      // An address such as "//" cannot be parsed. It is refused like any other.
+      const url = new URL(request.url ?? "/", `http://${request.headers.host}`);
       if (request.method === "GET" && url.pathname === "/healthz") {
         json(response, 200, { ok: true });
         return;
@@ -766,11 +767,13 @@ export function createCollabServer(options: CollabServerOptions) {
           "Content-Length": statSync(path).size,
           "Cache-Control": relativePath === "index.html" ? "no-store" : "public, max-age=31536000, immutable",
         });
-        createReadStream(path).pipe(response);
+        createReadStream(path).on("error", () => response.destroy()).pipe(response);
         return;
       }
       json(response, 404, { error: "NOT_FOUND" });
     } catch (error) {
+      // Too late to say what went wrong. A second reply would end the service.
+      if (response.headersSent) return void response.destroy();
       const message = redactSecrets(error instanceof Error ? error.message : String(error));
       const unauthorized =
         message.includes("SESSION") ||

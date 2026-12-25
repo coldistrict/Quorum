@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect } from "node:net";
 import { request as httpRequest } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCollabServer, type CollabServerOptions } from "../src/server.ts";
@@ -155,5 +156,30 @@ describe("packaged defaults", () => {
       expect(() => assertDisposable(join(home, "Library/Application Support", name))).toThrow("SIMULATION_REFUSES");
     }
     expect(() => assertDisposable(join(tmpdir(), "throwaway"))).not.toThrow();
+  });
+});
+
+describe("requests that make no sense", () => {
+  it.each([
+    ["an address that cannot be parsed", "GET // HTTP/1.1", ""],
+    ["a host that cannot be parsed", "GET / HTTP/1.1", "a b"]
+  ])("survives %s", async (_name, line, host) => {
+    const { port, url } = await start();
+    const crashed: unknown[] = [];
+    const note = (error: unknown) => crashed.push(error);
+    process.on("unhandledRejection", note);
+    cleanups.push(() => void process.off("unhandledRejection", note));
+    const reply = await new Promise<string>((done) => {
+      const socket = connect(port, "127.0.0.1", () =>
+        socket.write(`${line}\r\nHost: ${host || "127.0.0.1:" + port}\r\nConnection: close\r\n\r\n`));
+      let text = "";
+      socket.setTimeout(2_000, () => socket.destroy());
+      socket.on("data", (data) => (text += data));
+      socket.on("close", () => done(text));
+      socket.on("error", () => {});
+    });
+    expect(reply).toMatch(/^HTTP\/1\.1 40[03] /);
+    expect(crashed).toEqual([]);
+    expect((await fetch(url + "/healthz")).status).toBe(200);
   });
 });
