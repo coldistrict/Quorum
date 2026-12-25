@@ -352,6 +352,24 @@ describe('a question Codex asks during its call', () => {
     expect(r.keys().filter(k => k === '0|proposal:claude')).toHaveLength(1);
   });
 
+  it('waits for the answer, sending nothing, if Codex finishes without it', async () => {
+    const r = rig();
+    r.start();
+    const { codex, claude } = await r.pair();
+    void native(r);
+    claude.reply(reject);
+    await pause(3);
+    codex.reply();
+    // Answer every call, so that a review that keeps going would be noticed.
+    for (let i = 0; i < 20; i++) { for (const call of r.open()) call.reply(reject); await pause(1); }
+    expect(r.keys()).toHaveLength(2);
+    expect(r.cards).toMatchObject([{ title: 'Codex needs your input' }]);
+    expect(r.run.state).toBe('waiting_user');
+    await r.answer();
+    await r.finish();
+    expect(r.run.planning!.answers).toHaveLength(1);
+  });
+
   it('drops a question Claude asked before that answer', async () => {
     const r = rig();
     r.start();
@@ -620,11 +638,18 @@ describe('any order of events', () => {
     const chance = (p: number) => next() < p;
     const violations: string[] = [];
     let stopped: string | null = null;
+    const sent = new Map<string, number>();
     const r = rig({
       profile: chance(0.5) ? 'deep' : 'standard',
       run: { budgets: { perProvider: 6 + Math.floor(next() * 12), combined: 10 + Math.floor(next() * 20) } },
       // Checked in the tick it is sent, not when the loop below notices it.
-      onCall: call => { if (stopped) violations.push(`${call.input.key} started after ${stopped}`); },
+      onCall: call => {
+        if (stopped) violations.push(`${call.input.key} started after ${stopped}`);
+        // One try and one repair. More needs the person, or memory to return.
+        const times = (sent.get(call.input.key) ?? 0) + 1;
+        sent.set(call.input.key, times);
+        if (times > 2) violations.push(`${call.input.key} sent ${times} times`);
+      },
       onPublish: rig => {
         const decisions = rig.cards.filter(c => !c.id.startsWith('native_input_'));
         if (rig.cards.length > 1) violations.push('two cards at once');
@@ -650,8 +675,8 @@ describe('any order of events', () => {
           else if (outcome < 0.28 && call.input.role === 'codex' && !r.cards.length) {
             const asked = (r.coordinator as any).handleCodexServerRequest(r.id, { method: 'item/tool/requestUserInput', params: { questions: [{ id: 'q', question: 'Native?' }] } });
             void asked.then(() => call.settled || (chance(0.2) ? call.fail('CODEX_TURN_TIMEOUT:t') : call.reply()));
-            // Some calls end before the person gets to the question.
-            if (chance(0.3)) setTimeout(() => call.settled || call.fail('CODEX_TURN_TIMEOUT:t'), 4);
+            // Some calls end, one way or the other, before the person gets to the question.
+            if (chance(0.5)) setTimeout(() => call.settled || (chance(0.5) ? call.reply() : call.fail('CODEX_TURN_TIMEOUT:t')), 4);
           } else call.reply();
         }, delay);
       }
@@ -664,6 +689,7 @@ describe('any order of events', () => {
       if (card && chance(0.4)) {
         if (++decisions > 25) { await r.coordinator.cancelRun(r.id); break; }
         stopped = null;
+        sent.clear();
         if (card.title === 'Planning paused for system resources' && chance(0.7)) {
           r.resources({ degraded: false, serializeAgents: false, admitHeavyWork: true });
           r.memory.check(true);

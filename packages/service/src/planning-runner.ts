@@ -325,6 +325,7 @@ export class PlanningRunner {
    * active, and nothing would continue it.
    */
   private raise(runId: string, stop: unknown): void {
+    if (stop === HELD) return; // The question it waits for is already shown.
     let card: ActionCard;
     if (stop instanceof CardStop) card = stop.card;
     else {
@@ -529,7 +530,11 @@ export class PlanningRunner {
     const answered = run.planning!.answers.length !== context;
     // Work from before the person's answer must not count as work done after it.
     if (answered || run.completedAt) outputs.clear();
-    return { outputs, stop: ended.length ? stopReason(ended, answered) : answered ? CONTEXT_CHANGED : null };
+    const stop = ended.length ? stopReason(ended, answered) : answered ? CONTEXT_CHANGED : null;
+    // Going round again would repeat a held call for as long as the question
+    // is open. The person's answer continues the review instead.
+    const held = stop === CONTEXT_CHANGED && !answered && run.actions.some(a => a.kind === 'needs_input');
+    return { outputs, stop: held ? HELD : stop };
   }
 
   /**
@@ -1063,8 +1068,10 @@ export function realPlanningPort(options: PlanningOptions, cwd: string, profile:
   // Every call checks both subscriptions right before it is sent. The calls of a
   // pair start together and share that check: neither is sent until it ends, so
   // it is as recent as one each would be. A later call starts a new one.
+  // The start-up check serves the first calls in the same way: they are sent in
+  // the turn of the event loop in which it ends, and its result lasts no longer.
   let checking: ReturnType<typeof inspect> | null = null;
-  const preflight = () => checking ??= inspect().finally(() => { checking = null; });
+  const preflight = () => checking ??= inspect().finally(() => { setImmediate(() => { checking = null; }); });
   return {
     preflight,
     async call(input) {

@@ -80,6 +80,22 @@ it('checks both subscriptions once for a pair, immediately before either is sent
   await f.p.close();
 });
 
+it('uses the start-up check for the first calls only if they follow at once', async () => {
+  const f = port();
+  await f.p.preflight();
+  const pair = [f.call('codex'), f.call('claude')];
+  await settle();
+  expect(f.log).toEqual(['check codex', 'check claude', 'send codex', 'send claude']);
+  f.ends.codex!(); f.ends.claude!();
+  await Promise.all(pair);
+  await f.p.preflight();
+  await new Promise(done => setImmediate(done));
+  void f.call('codex');
+  await settle();
+  expect(f.log.slice(4)).toEqual(['check codex', 'check claude', 'check codex', 'check claude', 'send codex']);
+  await f.p.close();
+});
+
 it.each([
   ['Codex', (f: ReturnType<typeof port>) => f.codexNotice({ rateLimits: { primary: { usedPercent: 100 } } }), 'CODEX_SUBSCRIPTION_LIMIT_OR_SPEND_CONTROL'],
   ['Claude', (f: ReturnType<typeof port>) => f.claudeNotice({ isUsingOverage: true }), 'CLAUDE_SUBSCRIPTION_LIMIT_OR_OVERAGE'],
