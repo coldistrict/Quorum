@@ -120,7 +120,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             config["delayMs"] = delay
         }
         #if AUTOMATION
-        config["helpers"] = ProcessInfo.processInfo.environment["QUORUM_SIMULATE_HELPERS"] == "1"
         if let lifetime = ProcessInfo.processInfo.environment["QUORUM_SESSION_MS"].flatMap(Int.init) {
             config["sessionLifetimeMs"] = lifetime
         }

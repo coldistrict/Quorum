@@ -13,6 +13,9 @@ import { fileURLToPath } from "node:url";
 export const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const testApp = join(productRoot, "dist/test/Quorum.app");
 
+/** Environment that gives each simulated call a process to clean up. */
+export const standIns = () => ({ QUORUM_SERVICE_PRELOAD: join(productRoot, "tools/stand-in-provider.mjs") });
+
 export interface Sandbox {
   root: string;
   support: string;

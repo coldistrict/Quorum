@@ -3,7 +3,8 @@
 import type { ProviderRole } from "@collab/contracts";
 import { bootstrap } from "./session.ts";
 
-const bridge = (window as { webkit?: { messageHandlers?: { quorum?: { postMessage(message: unknown): Promise<any> } } } })
+// `globalThis`, because some checks load these modules outside a browser.
+const bridge = (globalThis as { webkit?: { messageHandlers?: { quorum?: { postMessage(message: unknown): Promise<any> } } } })
   .webkit?.messageHandlers?.quorum;
 
 export const desktop = Boolean(bridge);

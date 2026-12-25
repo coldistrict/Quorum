@@ -2,6 +2,45 @@
 
 Duet is a local workspace for getting a question, decision or plan reviewed by Codex and Claude. Both draft independently, compare their answers and review the same combined document. You can inspect the work as it happens and decide what to use. Implementation is a separate task.
 
+## Quorum for Mac
+
+Quorum is the standalone app built from this project. It opens from Finder or the Dock with no Terminal or browser. It carries its own window, service and pinned runtimes, and uses subscription allowance only, for planning and review only.
+
+Build it, then open `dist/Quorum.app`:
+
+```sh
+npm ci
+npm run build
+npm run app:build
+```
+
+`node --import tsx tools/build-app.ts --install` puts a copy in `~/Applications` and keeps the Gemini program beside Quorum's own files. Without it, choose the program with **Quorum › Choose Gemini Runtime…** if you want Council reviews. The app is signed for this Mac only and is not notarised.
+
+**First launch.** If Duet history exists, Quorum asks before touching it. **Back Up and Open** takes a verified backup first. From then on, Duet opens that history for planning only. **Start Empty** leaves Duet's history alone.
+
+**Differences from Duet.** Quorum never uses prepaid credits; it stops at the subscription limit. It runs one review at a time and queues the rest. It does not start execution runs or the adviser, and does not browse legacy tasks. Saved execution runs can be read and cancelled.
+
+**Quitting and recovery.** Closing the window keeps reviews running. Quitting during a review asks first; logging out does not. After a crash or a forced stop, Quorum ends any provider process it can prove it started, sends nothing by itself, and offers to resume from the last saved stage. The interrupted call still counts against the review's allowance.
+
+**Backups and restore.** Backups are in `~/Library/Application Support/Quorum/backups/`. Quit Quorum and Duet, then:
+
+```sh
+node --import tsx tools/restore-backup.ts <backup folder>
+```
+
+The restore stops if newer reviews would be lost and lists them. `--accept-loss` goes ahead. Either way the replaced data is moved to `preserved/` inside the history folder, not deleted.
+
+**Checks.** All use temporary folders and simulated providers.
+
+```sh
+npm test
+npm run app:verify
+npm run verify:council-scenarios:webkit
+npm run app:measure
+```
+
+The last two need the test copy from `npm run app:verify`.
+
 ## Open on this Mac
 
 Double-click **Open Duet.command** in this folder. Keep its Terminal window open while you work. Double-clicking again reopens the running workspace in your browser. Press Control-C in the original window to stop it.

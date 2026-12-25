@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromium, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { chromiumSurface, webkitSurface } from "./scenario-surface.ts";
 import { effectivePlanning, GEMINI_GATES, type CouncilPreview, type CriticPort } from "@collab/contracts";
 import { councilId, digest } from "@collab/kernel";
 import { createCollabServer } from "../packages/service/src/server.ts";
@@ -148,7 +149,31 @@ const report: {
 const history = new Map<string, string[]>();
 const saved = new Map<string, string>();
 const geminiHistory = new Map<string, string[]>();
-const browser = await chromium.launch();
+const surface = await (process.argv.includes("--webkit") ? webkitSurface() : chromiumSurface());
+const q = JSON.stringify;
+const shown = `const shown = (e) => e && e.getClientRects().length > 0;`;
+/** Clicks the visible button with exactly this name, waiting for it. */
+const press = (name: string) =>
+  expect.poll(() => surface.eval(`${shown}
+    const found = [...document.querySelectorAll('button')].find(b => shown(b) && !b.disabled &&
+      (b.getAttribute('aria-label') ?? b.textContent).trim().replace(/\\s+/g, ' ') === ${q(name)});
+    found?.click(); return Boolean(found)`)).toBe(true);
+/** Sets a named form field the way typing or choosing would. */
+const set = (name: string, value: string) =>
+  expect.poll(() => surface.eval(`${shown}
+    const field = [...document.querySelectorAll('[name="${name}"]')].find(shown);
+    if (!field) return false;
+    field.value = ${q(value)};
+    field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    return true`)).toBe(true);
+/** Ticks or clears a named box or radio button. */
+const tick = (selector: string, on = true) =>
+  expect.poll(() => surface.eval(`const field = document.querySelector(${q(selector)});
+    if (!field) return false;
+    if (field.checked !== ${on}) field.click();
+    return field.checked === ${on}`)).toBe(true);
+const texts = (selector: string) =>
+  surface.eval<string[]>(`return [...document.querySelectorAll(${q(selector)})].map(e => e.textContent)`);
 try {
   for (const [index, t] of cases.entries()) {
     const folder = folders[index % folders.length]!;
@@ -190,52 +215,45 @@ try {
     const app = createCollabServer({
       stateFile,
       critic,
-      uiDirectory: resolve("packages/ui/dist"),
+      uiDirectory: surface.uiDirectory,
+      // Configured as the app configures it.
+      ...(surface.name === "webkit" ? { desktop: true, planningOnly: true, serialReviews: true } : {}),
       planning: {
         codexBinary: "/unused",
         portFactory: () =>
           t.mode === "disagree" ? fixturePort({ disagree: true }) : councilFixture(calls, t.primary)
       }
     });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
-    const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.message));
-    page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/council/")) errors.push("Unexpected Council action");
+    const actions: string[] = [];
+    app.server.on("request", (request) => {
+      if (request.method === "POST" && request.url?.includes("/council/")) actions.push("Unexpected Council action");
     });
-    page.setDefaultTimeout(7000);
     try {
       const address = await app.listen();
-      await page.goto(address.launchUrl);
-      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      await surface.open(address.launchUrl);
+      /** Projects and the titles listed under each, by the project's folder. */
+      const listed = () =>
+        surface.eval<Array<[string, string[]]>>(`return [...document.querySelectorAll('.project-group')].map(group => [
+          group.querySelector('.project-row').getAttribute('title'),
+          [...group.querySelectorAll('.run-item')].map(row => row.getAttribute('title')).sort()])`);
       const checkHistory = async (entries = history) => {
-        await expect(page.locator(".project-group")).toHaveCount(entries.size);
-        for (const [path, titles] of entries) {
-          const group = page
-            .locator(".project-group")
-            .filter({ has: page.locator(".project-row").and(page.getByTitle(path, { exact: true })) });
-          await expect(group.locator(".run-item")).toHaveCount(titles.length);
-          const present = await group
-            .locator(".run-item")
-            .evaluateAll((rows) => rows.map((r) => r.getAttribute("title")));
-          assert.deepEqual(present.sort(), [...titles].sort());
-        }
+        const expected = [...entries].map(([path, titles]) => [path, [...titles].sort()]).sort();
+        await expect.poll(async () => (await listed()).sort()).toEqual(expected);
         for (const [id, hash] of saved) assert.equal(digest(app.store.projection(id)), hash);
       };
       if (index > 0) {
         await checkHistory();
-        await button("New collaboration").click();
+        await press("New collaboration");
       }
       const brief = "Review practice plan " + (index + 1) + ".";
-      await page.locator("[name=goal]").fill(brief);
-      await page.getByLabel("Project or workspace", { exact: true }).fill(folder);
-      await page.getByRole("radio", { name: "Deep review" }).check();
-      const auto = page.getByLabel("Automatic Gemini review");
-      await expect(auto).toBeChecked();
-      if (t.mode === "opt-out") await auto.uncheck();
-      if (t.fable) await page.getByLabel("Claude model", { exact: true }).selectOption("claude-fable-5-2");
-      if (t.xhigh) await page.getByLabel("Gemini Neon effort", { exact: true }).selectOption("xhigh");
-      await button("Start collaboration").click();
+      await set("goal", brief);
+      await set("workspace", folder);
+      await tick('input[name="planningProfile"][value="deep"]');
+      await expect.poll(() => surface.eval(`return document.querySelector('[name="autoCouncil"]')?.checked`)).toBe(true);
+      if (t.mode === "opt-out") await tick('[name="autoCouncil"]', false);
+      if (t.fable) await set("claudeModel", "claude-fable-5-2");
+      if (t.xhigh) await set("councilEffort", "xhigh");
+      await press("Start collaboration");
       const sourceId = () =>
         app.store
           .listRunIds()
@@ -250,10 +268,10 @@ try {
       const linked = t.mode !== "opt-out" && t.mode !== "disagree";
       const expectedState = t.error ? "failed" : t.mode === "cancel" ? "cancelled" : "completed_consensus";
       if (linked) {
-        await expect.poll(() => new URL(page.url()).searchParams.get("run")).toBe(child);
+        await expect.poll(() => surface.eval(`return new URLSearchParams(location.search).get("run")`)).toBe(child);
         if (t.mode === "cancel") {
           await expect.poll(() => sent.length).toBe(1);
-          await button("Cancel").click();
+          await press("Cancel");
         }
         await expect.poll(() => get().state).toBe(expectedState);
         const run = get(),
@@ -281,50 +299,54 @@ try {
           assert(!packet.message.includes(folder));
         }
         saved.set(child, digest(run));
-        await page.reload();
-        await expect(page.getByRole("link", { name: /Return to source/ })).toBeVisible();
-        const sessions = page.locator(".gemini-history > details");
-        await expect(sessions).toHaveCount(sent.length);
+        await surface.reload();
+        await expect.poll(() => surface.eval(
+          `return [...document.querySelectorAll('a, button')].some(e => /Return to source/.test(e.textContent))`)).toBe(true);
+        await expect.poll(async () => (await texts(".gemini-history > details")).length).toBe(sent.length);
         const confirmations = c.attempts.filter((a) => a.role === "gemini" && a.identity?.reported);
-        await expect(page.locator(".council-log").getByText(/Antigravity confirmed these settings for the session/))
-          .toHaveCount(confirmations.length);
+        await expect.poll(async () =>
+          (await texts(".council-log")).join("").split(/Antigravity confirmed these settings for the session/).length - 1)
+          .toBe(confirmations.length);
         for (const [i, packet] of sent.entries()) {
-          const session = sessions.nth(i);
-          await session.locator(":scope > summary").click();
-          await expect(session).toContainText(packet.model);
-          await session.getByText("Exact review request").click();
-          assert.equal(await session.locator("pre").textContent(), packet.message);
+          const session = `document.querySelectorAll('.gemini-history > details')[${i}]`;
+          await surface.eval(`const session = ${session}; session.querySelector(':scope > summary').click();
+            [...session.querySelectorAll('summary')].find(e => e.textContent.trim() === 'Exact review request')?.click(); return true`);
+          const content = () => surface.eval<string>(`return ${session}.textContent`);
+          await expect.poll(content).toContain(packet.model);
+          await expect.poll(() => surface.eval(`return ${session}.querySelector('pre')?.textContent`)).toBe(packet.message);
           const valid = c.attempts.find((a) => a.stage === packet.phase)?.status === "ok";
-          if (!valid) await expect(session).toContainText("No validated reply");
-          else if (packet.phase === "final") await expect(session).toContainText(c.final!.verdicts[0]!.reason);
-          else await expect(session).toContainText(c.findings?.[0]?.issue ?? "No findings.");
+          const reply = !valid ? "No validated reply"
+            : packet.phase === "final" ? c.final!.verdicts[0]!.reason : c.findings?.[0]?.issue ?? "No findings.";
+          await expect.poll(content).toContain(reply);
         }
         if (sent.length) geminiHistory.set(folder, [...(geminiHistory.get(folder) ?? []), brief]);
         assert.deepEqual(get(), run);
         app.store.verifyHashChain(child);
       } else {
-        await page.reload();
-        await expect(page.locator(".run-item-selected")).toHaveAttribute("title", brief);
+        await surface.reload();
+        await expect.poll(() => surface.eval(`return document.querySelector('.run-item-selected')?.getAttribute('title')`)).toBe(brief);
         assert.equal(get().goal, null);
       }
       assert.equal(source.goal?.workspace, folder);
       saved.set(source.runId, digest(source));
       history.set(folder, [...(history.get(folder) ?? []), brief, ...(linked ? [brief] : [])]);
       await checkHistory();
-      const filter = page.getByRole("button", { name: /Gemini history/ });
-      await filter.click();
+      const filter = () => surface.eval(
+        `[...document.querySelectorAll('button')].find(b => /Gemini history/.test(b.textContent)).click(); return true`);
+      const search = (value: string) => surface.eval(`const box = document.querySelector('input[type="search"]');
+        box.value = ${q(value)}; box.dispatchEvent(new Event('input', { bubbles: true })); return true`);
+      await filter();
       await checkHistory(geminiHistory);
-      const search = page.getByRole("searchbox");
-      await search.fill("Antigravity");
+      await search("Antigravity");
       await checkHistory(geminiHistory);
-      await search.fill("");
-      await filter.click();
+      await search("");
+      await filter();
       await checkHistory();
       assert.deepEqual(app.store.projection(source.runId), source);
       app.store.verifyHashChain(source.runId);
       assert.deepEqual([sent.length, calls.length], t.expected);
       assert.equal(checks, t.mode === "connection" || t.mode === "failed check" ? 1 : 0);
-      assert.deepEqual(errors, []);
+      assert.deepEqual([...actions, ...(await surface.errors())], []);
       report.push({
         name: t.name,
         passed: true,
@@ -338,7 +360,7 @@ try {
       console.error("FAIL", index + 1, t.name);
       throw error;
     } finally {
-      await page.close();
+      await surface.closePage();
       await app.close();
     }
   }
@@ -351,16 +373,17 @@ try {
     verifiedRecords: saved.size,
     geminiReviews: [...geminiHistory.values()].flat().length,
     providers: "deterministic fixtures",
+    engine: surface.name === "webkit" ? "WebKit in the packaged test app" : "Chromium",
     checkedAt: new Date().toISOString(),
     scenarios: report
   };
   const out = resolve("artifacts/verification");
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "automatic-council-scenarios.json"), JSON.stringify(summary, null, 2) + "\n", {
+  writeFileSync(join(out, surface.name === "webkit" ? "automatic-council-scenarios-webkit.json" : "automatic-council-scenarios.json"), JSON.stringify(summary, null, 2) + "\n", {
     mode: 0o600
   });
-  console.log("RESULT", summary.passed, "browser scenarios passed with zero live model starts.");
+  console.log("RESULT", summary.passed, surface.name, "scenarios passed with zero live model starts.");
 } finally {
-  await browser.close();
+  await surface.close();
   rmSync(home, { recursive: true, force: true });
 }

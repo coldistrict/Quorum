@@ -100,6 +100,12 @@ final class Automation {
         case "signin":
             delegate.automationSignIn(message["provider"] as? String ?? "")
             reply(["id": id, "result": true])
+        case "load":
+            // Point the window at a test's own service on this machine.
+            if let url = (message["url"] as? String).flatMap(URL.init(string:)), url.host == "127.0.0.1" {
+                window.load(url: url, capability: message["capability"] as? String ?? "")
+            }
+            reply(["id": id, "result": true])
         case "system":
             // Stand-ins for notices only macOS can send.
             let name = message["notice"] as? String == "power-off"

@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { EventStore } from "../packages/kernel/src/index.ts";
 import { verifyDatabase } from "../packages/service/src/state.ts";
 import { addRun } from "../packages/service/test/state-fixture.ts";
-import { launch, page, productRoot, sandbox, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
+import { launch, page, productRoot, sandbox, standIns, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
 
 export type Check = { name: string; run: () => Promise<void> };
 const checks: Check[] = [];
@@ -489,11 +489,11 @@ function recorded(box: Sandbox): number[] {
   if (!existsSync(folder)) return [];
   return readdirSync(folder)
     .filter((name) => name.endsWith(".json"))
-    .flatMap((name) => JSON.parse(readFileSync(join(folder, name), "utf8")) as Array<{ pid: number }>)
+    .flatMap((name) => (JSON.parse(readFileSync(join(folder, name), "utf8")) as { processes: Array<{ pid: number }> }).processes)
     .map((entry) => entry.pid);
 }
 const sheetText = async (app: Driven) => JSON.stringify(await app.send("sheet"));
-const slow = { QUORUM_SIMULATE_DELAY_MS: "2500", QUORUM_SIMULATE_HELPERS: "1" };
+const slow = { QUORUM_SIMULATE_DELAY_MS: "2500", ...standIns() };
 
 /** Starts a review and waits until a provider stand-in is working on it. */
 async function startReview(app: Driven, box: Sandbox, goal: string) {

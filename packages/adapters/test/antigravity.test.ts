@@ -451,6 +451,17 @@ it("audits all supported metadata sites and one guarded stdin-only agent site", 
   ]) {
     expect(() => auditAntigravity("rogue.ts", bad)).toThrow();
   }
+  const lister = readFileSync(new URL("../../service/src/processes.ts", import.meta.url), "utf8");
+  auditAntigravity("processes.ts", lister);
+  for (const bad of [
+    lister.replace('execFileSync("/bin/ps"', 'execFileSync("agy"'),
+    lister.replace('execFileSync("/bin/ps"', "execFileSync(command"),
+    lister.replace("execFileSync, type ChildProcess", "execFileSync, spawn, type ChildProcess"),
+    lister + '\nconst run = execFileSync;',
+    lister + '\nconst p = require("child_process");'
+  ]) {
+    expect(() => auditAntigravity("processes.ts", bad)).toThrow();
+  }
 });
 it("binds primary model starts to a live, single-provider, one-use Council claim", async () => {
   const { ModelStartGuard } = await import("../src/model-guard.ts");

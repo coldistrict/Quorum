@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProcessLedger, runningProcesses } from "../src/processes.ts";
+import { bootId, ProcessLedger, runningProcesses } from "../src/processes.ts";
 import { createCollabServer } from "../src/server.ts";
 import { simulatedPort } from "../src/simulate.ts";
 
@@ -108,7 +108,7 @@ describe("provider processes left behind", () => {
     const ledger = new ProcessLedger(file);
     ledger.watch();
     const child = helper();
-    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, "utf8")).length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, "utf8")).processes.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
     ledger.close();
     const [grandchild] = childrenOf(child.pid!);
 
@@ -117,17 +117,52 @@ describe("provider processes left behind", () => {
     expect(report.remaining).toEqual([]);
     expect(report.stopped.map((p) => p.pid).sort()).toEqual([child.pid!, grandchild!].sort());
     await vi.waitFor(() => expect(alive(child.pid!) || alive(grandchild!)).toBe(false));
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(file, "utf8")).processes).toEqual([]);
   }, 20_000);
+
+  it("keeps running, and keeps holding work, when processes cannot be listed", async () => {
+    const file = join(folder(), "ledger.json");
+    const refused = () => {
+      throw new Error("EPERM");
+    };
+    const watching = new ProcessLedger(file, refused);
+    watching.watch();
+    const child = helper();
+    await new Promise((settle) => setTimeout(settle, 300));
+    watching.close();
+    expect(alive(child.pid!)).toBe(true);
+
+    const entry = { pid: child.pid!, started: "x", program: "y" };
+    writeFileSync(file, JSON.stringify({ boot: bootId(), processes: [entry] }));
+    const report = await new ProcessLedger(file, refused).stopSurvivors(100);
+    expect(report).toEqual({ stopped: [], remaining: [entry] });
+    expect(alive(child.pid!)).toBe(true);
+  });
 
   it("leaves a reused process id alone", async () => {
     const file = join(folder(), "ledger.json");
     const child = helper();
     await new Promise((settle) => setTimeout(settle, 300));
     const running = runningProcesses().get(child.pid!)!;
-    writeFileSync(file, JSON.stringify([{ pid: child.pid, started: "Mon Jan  1 00:00:00 2001", program: running.program }]));
+    const [grandchild] = childrenOf(child.pid!);
+    writeFileSync(file, JSON.stringify({
+      boot: bootId(),
+      processes: [{ pid: child.pid, started: "Mon Jan  1 00:00:00 2001", program: running.program }]
+    }));
     const report = await new ProcessLedger(file).stopSurvivors(100);
-    expect(report.remaining).toEqual([]);
+    expect(report).toEqual({ stopped: [], remaining: [] });
+    // Neither it nor the rest of its group is touched.
+    expect(alive(child.pid!)).toBe(true);
+    expect(alive(grandchild!)).toBe(true);
+  });
+
+  it("ignores a record made before the Mac restarted", async () => {
+    const file = join(folder(), "ledger.json");
+    const child = helper();
+    await new Promise((settle) => setTimeout(settle, 300));
+    const { pid, started, program } = runningProcesses().get(child.pid!)!;
+    writeFileSync(file, JSON.stringify({ boot: "1", processes: [{ pid, started, program }] }));
+    await new ProcessLedger(file).stopSurvivors(100);
     expect(alive(child.pid!)).toBe(true);
   });
 });

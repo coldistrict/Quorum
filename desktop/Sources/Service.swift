@@ -143,6 +143,12 @@ final class Service {
 
         process.executableURL = node
         process.arguments = [app.appendingPathComponent("packages/service/src/desktop-entry.js").path]
+        #if AUTOMATION
+        // A packaged check may add stand-in provider processes of its own.
+        if let preload = ProcessInfo.processInfo.environment["QUORUM_SERVICE_PRELOAD"] {
+            process.arguments = ["--import", URL(fileURLWithPath: preload).absoluteString] + process.arguments!
+        }
+        #endif
         process.environment = Service.environment()
         process.currentDirectoryURL = locations.support
         process.standardInput = input

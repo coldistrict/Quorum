@@ -3,7 +3,6 @@
  * nothing leaves this machine. The desktop entry point refuses to combine this
  * with a real history directory, and every billing record says it is simulated.
  */
-import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, sep } from "node:path";
@@ -32,8 +31,7 @@ export interface SimulationOptions {
   /** One line per provider dispatch, so tests can prove nothing was repeated. */
   log: string;
   delayMs: number;
-  /** Stand-in provider processes, one per call, with their own group. */
-  helpers?: boolean;
+
 }
 
 const usage = { input: 100, cachedInput: 0, output: 50, reasoning: 0 };
@@ -81,14 +79,6 @@ function pause(ms: number, signal?: AbortSignal) {
   });
 }
 
-/** Ignores polite requests, as a stuck provider might. */
-function startHelper() {
-  return spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); setInterval(()=>{}, 1000)"], {
-    stdio: "ignore",
-    detached: true
-  });
-}
-
 export function simulatedPort(options: SimulationOptions): PlanningPort {
   return {
     async preflight() {
@@ -110,7 +100,8 @@ export function simulatedPort(options: SimulationOptions): PlanningPort {
     },
     async call(input: PlanningCall) {
       record(options, { runId: input.runId, role: input.role, key: input.key });
-      const helper = options.helpers ? startHelper() : null;
+      // Present only when a packaged check has loaded one.
+      const helper = (globalThis as { standInProvider?: () => { kill(signal: string): void } }).standInProvider?.();
       try {
         await pause(options.delayMs, input.signal);
       } finally {

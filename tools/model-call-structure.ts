@@ -21,6 +21,30 @@ export function modelCallStructure(source: string) {
   walk(tree);return {turnStarts,turnLiterals,modelQueries,metadataQueries};
 }
 
+function auditProcessLister(tree: ts.SourceFile, forbid: () => never) {
+  const tools = new Set(["/bin/ps", "/usr/sbin/sysctl"]);
+  function visit(node: ts.Node) {
+    if (ts.isStringLiteralLike(node) && node.text.replace(/^node:/, "") === "child_process") {
+      const parent = node.parent;
+      if (ts.isImportDeclaration(parent)) {
+        const bindings = parent.importClause?.namedBindings;
+        if (!bindings || !ts.isNamedImports(bindings) || bindings.elements.some((x) => !x.isTypeOnly &&
+          (x.propertyName || x.name.text !== "execFileSync"))) forbid();
+      } else if (!ts.isCallExpression(parent) || !/^dc\.(?:un)?subscribe$/.test(parent.expression.getText(tree))) forbid();
+    }
+    if (ts.isIdentifier(node) && node.text === "execFileSync" && !ts.isImportSpecifier(node.parent)) {
+      const call = node.parent;
+      if (!ts.isCallExpression(call) || call.expression !== node) return forbid();
+      const command = call.arguments[0];
+      if (!command || !ts.isStringLiteral(command) || !tools.has(command.text)) forbid();
+    }
+    if (ts.isIdentifier(node) && ["spawn", "spawnSync", "execFile", "exec", "execSync", "fork"].includes(node.text) &&
+        !ts.isPropertyAccessExpression(node.parent)) forbid();
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+}
+
 /** Pin the supported CLI surface independently of the runtime binary pin.
  * Metadata arguments must be literals. Only the guarded agent may pipe a task. */
 export function auditAntigravity(name:string,source:string) {
@@ -32,6 +56,9 @@ export function auditAntigravity(name:string,source:string) {
   const sessions:string[]=[];
   const probes:string[] = [];
   const forbid = () => {throw new Error("ANTIGRAVITY_CALL_SITE_REJECTED:"+name);};
+  // The desktop service's clean-up lists processes. It may run these two system
+  // tools and listen for the processes others start; it may start nothing else.
+  if (name === "processes.ts") return auditProcessLister(tree, forbid);
   function visit(node:ts.Node, owner:string) {
     if (ts.isFunctionDeclaration(node)) owner = node.name?.text ?? "";
     if (native && ts.isVariableDeclaration(node) && node.initializer) {

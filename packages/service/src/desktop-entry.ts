@@ -22,8 +22,6 @@ export interface DesktopConfig {
   /** Simulated providers for verification. Never allowed on real history. */
   simulate?: boolean;
   delayMs?: number;
-  /** Simulated calls start a helper process, to exercise clean-up. */
-  helpers?: boolean;
   /** Shortened only by simulated verification of session renewal. */
   sessionLifetimeMs?: number;
 }
@@ -46,7 +44,7 @@ async function start(config: DesktopConfig) {
   if (config.simulate) {
     const { assertDisposable, simulatedCritic, simulatedPort } = await import("./simulate.ts");
     assertDisposable(stateDir);
-    const options = { log: join(stateDir, "dispatches.jsonl"), delayMs: config.delayMs ?? 400, helpers: config.helpers === true };
+    const options = { log: join(stateDir, "dispatches.jsonl"), delayMs: config.delayMs ?? 400 };
     simulation = { critic: simulatedCritic(options), factory: () => simulatedPort(options) };
   }
 

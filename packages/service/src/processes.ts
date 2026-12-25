@@ -26,7 +26,7 @@ const SYSTEM_TOOLS = /^\/(usr|bin|sbin)\//;
 export function runningProcesses(): Map<number, Running> {
   const table = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart=,comm="], {
     encoding: "utf8",
-    env: { LC_ALL: "C" },
+    env: { LC_ALL: "C", TZ: "UTC" },
     maxBuffer: 16 * 1024 * 1024
   });
   const found = new Map<number, Running>();
@@ -37,6 +37,12 @@ export function runningProcesses(): Map<number, Running> {
     found.set(Number(pid), { pid: Number(pid), parent: Number(parent), group: Number(group), started: started!, program: program! });
   }
   return found;
+}
+
+/** Process ids start over after a restart of the Mac, so records do not carry across one. */
+export function bootId(): string {
+  const value = execFileSync("/usr/sbin/sysctl", ["-n", "kern.boottime"], { encoding: "utf8" });
+  return value.match(/sec = (\d+)/)?.[1] ?? value.trim();
 }
 
 const same = (recorded: TrackedProcess, running: Running | undefined) =>
@@ -53,10 +59,13 @@ export class ProcessLedger {
   private readonly tracked = new Map<number, TrackedProcess>();
   private timer: NodeJS.Timeout | null = null;
   private listener: ((message: unknown) => void) | null = null;
+  private readonly boot = bootId();
 
-  constructor(private readonly file: string) {
+  constructor(private readonly file: string, private readonly list = runningProcesses) {
     try {
-      for (const entry of JSON.parse(readFileSync(file, "utf8")) as TrackedProcess[]) {
+      const saved = JSON.parse(readFileSync(file, "utf8")) as { boot: string; processes: TrackedProcess[] };
+      if (saved.boot !== this.boot) return;
+      for (const entry of saved.processes) {
         if (Number.isSafeInteger(entry.pid) && entry.pid > 1) this.tracked.set(entry.pid, entry);
       }
     } catch {
@@ -70,7 +79,7 @@ export class ProcessLedger {
 
   private save(): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    writeFileSync(this.file + ".new", JSON.stringify(this.entries), { mode: 0o600 });
+    writeFileSync(this.file + ".new", JSON.stringify({ boot: this.boot, processes: this.entries }), { mode: 0o600 });
     renameSync(this.file + ".new", this.file);
   }
 
@@ -81,7 +90,7 @@ export class ProcessLedger {
       // Announced just before the system starts it; the id exists a moment later.
       queueMicrotask(() => {
         if (!child.pid || SYSTEM_TOOLS.test(child.spawnfile)) return;
-        const running = runningProcesses().get(child.pid);
+        const running = this.read()?.get(child.pid);
         if (!running) return;
         this.tracked.set(child.pid, { pid: child.pid, started: running.started, program: running.program });
         this.save();
@@ -95,6 +104,16 @@ export class ProcessLedger {
     dc.subscribe("child_process", this.listener);
   }
 
+  /** A failure to list processes must never take the service down. */
+  private read(): Map<number, Running> | null {
+    try {
+      return this.list();
+    } catch {
+      process.stderr.write("running processes could not be listed\n");
+      return null;
+    }
+  }
+
   private schedule(): void {
     if (this.timer || !this.tracked.size) return;
     this.timer = setInterval(() => this.scan(), 1_000);
@@ -103,17 +122,21 @@ export class ProcessLedger {
 
   /** Adds descendants of tracked processes and forgets the ones that ended. */
   private scan(exited?: number): void {
-    const running = runningProcesses();
+    const running = this.read();
+    if (!running) return;
     let changed = false;
     for (let added = true; added;) {
       added = false;
-      for (const process_ of running.values()) {
-        const parent = this.tracked.get(process_.parent);
-        const inGroup = this.tracked.get(process_.group);
-        // A helper whose parent has gone keeps its parent's process group.
-        if (!this.tracked.has(process_.pid) && ((parent && same(parent, running.get(parent.pid))) || inGroup) &&
-            !SYSTEM_TOOLS.test(process_.program)) {
-          this.tracked.set(process_.pid, { pid: process_.pid, started: process_.started, program: process_.program });
+      for (const found of running.values()) {
+        if (this.tracked.has(found.pid)) continue;
+        const parent = this.tracked.get(found.parent);
+        const leader = this.tracked.get(found.group);
+        // A helper whose parent has gone keeps its parent's process group. The
+        // system does not reuse a group's id while the group has members, but a
+        // different process now holding that id means it is not ours.
+        const orphan = leader && (!running.has(leader.pid) || same(leader, running.get(leader.pid)));
+        if ((parent && same(parent, running.get(parent.pid))) || orphan) {
+          this.tracked.set(found.pid, { pid: found.pid, started: found.started, program: found.program });
           added = changed = true;
         }
       }
@@ -133,15 +156,19 @@ export class ProcessLedger {
 
   /** Stops every recorded process that is verifiably still running. */
   async stopSurvivors(graceMs = 3_000): Promise<ReconcileReport> {
+    // Unable to look means unable to say anything has ended.
+    if (this.tracked.size && !this.read()) return { stopped: [], remaining: this.entries };
     if (this.tracked.size) this.scan();
-    const survivors = this.entries;
+    const recorded = this.entries;
     const alive = () => {
-      if (!survivors.length) return [];
-      const running = runningProcesses();
-      return survivors.filter((entry) => same(entry, running.get(entry.pid)));
+      if (!recorded.length) return [];
+      const running = this.read();
+      return recorded.filter((entry) => !running || same(entry, running.get(entry.pid)));
     };
+    const survivors = alive();
     const signal = (name: NodeJS.Signals) => {
-      const running = runningProcesses();
+      const running = this.read();
+      if (!running) return;
       for (const entry of alive()) {
         const leadsGroup = running.get(entry.pid)?.group === entry.pid;
         try {
@@ -163,8 +190,8 @@ export class ProcessLedger {
     }
     const remaining = alive();
     const stopped = survivors.filter((entry) => !remaining.includes(entry));
-    for (const entry of stopped) this.tracked.delete(entry.pid);
-    if (survivors.length) this.save();
+    for (const entry of recorded) if (!remaining.includes(entry)) this.tracked.delete(entry.pid);
+    if (recorded.length) this.save();
     return { stopped, remaining };
   }
 

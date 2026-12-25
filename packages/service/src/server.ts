@@ -471,7 +471,9 @@ export function createCollabServer(options: CollabServerOptions) {
           if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error("INVALID_UI_STATE");
           mkdirSync(dirname(options.uiStateFile), { recursive: true, mode: 0o700 });
           // Like saved reviews, a saved draft never keeps a pasted secret.
-          writeFileSync(options.uiStateFile + ".new", redactSecrets(JSON.stringify(state)), { mode: 0o600 });
+          // Value by value, so a redaction can never leave the file unreadable.
+          const safe = JSON.stringify(state, (_key, value) => (typeof value === "string" ? redactSecrets(value) : value));
+          writeFileSync(options.uiStateFile + ".new", safe, { mode: 0o600 });
           renameSync(options.uiStateFile + ".new", options.uiStateFile);
           return json(response, 200, { saved: true });
         }

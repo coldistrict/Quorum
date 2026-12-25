@@ -26,6 +26,8 @@
     "verify:ui-regressions": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/ui-regressions.ts",
     "evaluate:planning": "node --import tsx tools/planning-evaluation.ts",
     "verify:council-scenarios": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/council-scenarios.ts",
+    "verify:council-scenarios:webkit": "node --import tsx tools/council-scenarios.ts --webkit",
+    "app:measure": "node --import tsx tools/measure-desktop.ts",
     "verify:council": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/council-browser.ts"
   },
   "dependencies": {
