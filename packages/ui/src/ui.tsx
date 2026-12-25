@@ -68,6 +68,13 @@ export function councilLabel(council: CouncilProjection): string {
     .replace(/^(codex|claude|gemini) blocked\./, (_, role: string) => `${COUNCIL_AGENT[role]} is blocked.`);
 }
 
+/** Why a Council ended early fills a sentence. Its panel gives it; a status is a few words. */
+function councilTitle(council: CouncilProjection): string {
+  if (!council.reason) return councilLabel(council);
+  return council.reason.startsWith("Cancelled") ? "Cancelled"
+    : council.reason.startsWith("The reviewers did not agree") ? "Reviewers did not agree" : "Stopped early";
+}
+
 export type Tone = "working" | "attention" | "ok" | "warn" | "bad" | "muted" | "accent";
 
 const TERMINAL = new Set(["completed_consensus", "completed_disagreement", "cancelled", "failed"]);
@@ -76,7 +83,7 @@ const TERMINAL = new Set(["completed_consensus", "completed_disagreement", "canc
 export function runStatus(run: RunProjection): { label: string; tone: Tone } {
   if (run.waitingForMemory && !run.completedAt) return { label: "Waiting for memory", tone: "warn" };
   if (run.queued && !run.completedAt && !run.actions.length) return { label: "Waiting its turn", tone: "muted" };
-  if (run.council) return {label:councilLabel(run.council),tone:run.state === "waiting_user" ? "attention" :
+  if (run.council) return {label:councilTitle(run.council),tone:run.state === "waiting_user" ? "attention" :
     !run.completedAt ? "working" : run.council.reason || run.council.final?.concerns.length || run.council.final?.verdicts.some(v=>v.verdict!=="addressed") ? "warn":"ok"};
   if (run.actions.length) return { label: "Needs your input", tone: "attention" };
   if (run.completedAt || TERMINAL.has(run.state)) {

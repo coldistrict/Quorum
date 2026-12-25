@@ -6,6 +6,7 @@ import type { ProviderRole, RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "../src/history.ts";
 import { planningElapsedMs } from "@collab/contracts";
 import { bodyText } from "../src/actions.tsx";
+import { runStatus } from "../src/ui.tsx";
 import { challengeLabel, completedRounds, planningStages, stillFinishing } from "../src/stages.ts";
 import { bothDrafting, callSteps, draft, finishedRun, planningRun, review, roles, step, waitingRun, working } from "./projections.ts";
 
@@ -184,6 +185,13 @@ check("a question with its own fields is not asked twice", () => {
   assert.equal(bodyText({ ...card, body: `Codex stopped responding.\n\n${card.body}` }), "Codex stopped responding.");
   const { questions: _, ...plain } = card;
   assert.equal(bodyText({ ...plain, body: "How many hours?" }), "How many hours?");
+});
+
+check("a Council that ended early says so in a few words, and why in its panel", () => {
+  const label = (reason: string) => runStatus({ ...finishedRun("c"), council: { reason } } as unknown as RunProjection).label;
+  assert.equal(label("The reviewers did not agree. The original answer stands and Gemini received no final response."), "Reviewers did not agree");
+  assert.equal(label("Cancelled by user · no further exchange"), "Cancelled");
+  assert.equal(label("codex · respond:codex · invalid. No further calls."), "Stopped early");
 });
 
 for (const [name, run] of checks) {
