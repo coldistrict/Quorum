@@ -66,9 +66,13 @@ export class CapabilitySessions {
     return { ...session };
   }
 
+  /** Told when every session ends, so that what they had open ends too. */
+  onRevoked: (() => void) | null = null;
+
   /** A private app window replaces its session instead of keeping two alive. */
   revokeAll() {
     this.sessions.clear();
+    this.onRevoked?.();
   }
 
   validate(token: string | undefined): Session {

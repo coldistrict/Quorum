@@ -31,8 +31,10 @@ export interface SimulationOptions {
   /** One line per provider dispatch, so tests can prove nothing was repeated. */
   log: string;
   delayMs: number;
-
 }
+
+/** A brief that starts with one of these makes a simulated review end that way. */
+export const SIMULATED = { question: "Ask me first:", failure: "Fail this:" };
 
 const usage = { input: 100, cachedInput: 0, output: 50, reasoning: 0 };
 const finding = {
@@ -131,6 +133,10 @@ export function simulatedPort(options: SimulationOptions): PlanningPort {
                   rationale: "Simulated confirmation."
                 };
         return { output, usage, usageComplete: true };
+      }
+      if (task.brief.startsWith(SIMULATED.failure)) throw new Error("Simulated provider failure");
+      if (task.brief.startsWith(SIMULATED.question) && !task.userAnswers.length) {
+        return { output: { question: "Simulated question: how long should it be?", result: null }, usage, usageComplete: true };
       }
       const conditions: string[] = task.requiredConditions;
       let result: unknown = sampleDocument(original, conditions);

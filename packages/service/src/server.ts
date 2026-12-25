@@ -23,6 +23,7 @@ import type {
   AgentActivityEntry,
   AgentModelIdentity,
   ProviderRole,
+  RunProjection,
 } from "@collab/contracts";
 import type { DatabaseSync } from "node:sqlite";
 import { EventStore } from "@collab/kernel";
@@ -40,9 +41,12 @@ import { ProviderExecutionGate } from "./advisor/execution-gate.ts";
 import { AdvisorNotes } from "./advisor/notes.ts";
 import { AdvisorService, realAdvisorPorts } from "./advisor/service.ts";
 import { composeOverheadView } from "./overhead-notice.ts";
+import { EventFeed } from "./event-feed.ts";
+import { noticeKind, shortTitle, type Notice } from "./notices.ts";
 import {
   readMacMemoryPressure,
   ResourceGovernor,
+  ResourceMonitor,
   type ResourceSample,
 } from "./resources.ts";
 
@@ -115,6 +119,10 @@ export interface CollabServerOptions {
   memoryHoldTiming?: MemoryHoldTiming;
   /** Verification only: stands in for the system's memory reading. */
   memoryPressure?: () => Promise<ResourceSample["memoryPressure"]>;
+  /** Told how many reviews are running or will continue, when that changes. */
+  onActivity?: (active: number) => void;
+  /** Told when a review worked on since this start finishes, stops or waits for the person. */
+  onNotice?: (notice: Notice) => void;
   /** The user's installed Gemini runtime, when there is no checkout copy. */
   antigravityBinary?: string;
 }
@@ -209,7 +217,9 @@ export function createCollabServer(options: CollabServerOptions) {
   }
   const directoryPicker = options.directoryPicker ?? pickNativeDirectory;
   let directoryPickerActive = false;
-  const subscribers = new Set<ServerResponse>();
+  const feed = new EventFeed((runId) => store.projection(runId).goal ? projectionForView(runId) : null);
+  // A replaced session keeps nothing, including a stream it opened earlier.
+  sessions.onRevoked = () => feed.end();
   // Transient live-observability feed: bounded per-run ring, streamed over
   // SSE, gone on restart by design (the event log stays the durable record).
   const activityByRun = new Map<string, AgentActivityEntry[]>();
@@ -230,8 +240,7 @@ export function createCollabServer(options: CollabServerOptions) {
     ring.push(entry);
     if (ring.length > 500) ring.splice(0, ring.length - 500);
     activityByRun.set(runId, ring);
-    const payload = `event: activity\ndata: ${JSON.stringify(entry)}\n\n`;
-    for (const subscriber of subscribers) subscriber.write(payload);
+    feed.send("activity", entry);
   }
   const identityByRun = new Map<
     string,
@@ -254,53 +263,91 @@ export function createCollabServer(options: CollabServerOptions) {
     };
     forRun[identity.role] = merged;
     identityByRun.set(runId, forRun);
-    const payload = `event: identity\ndata: ${JSON.stringify(merged)}\n\n`;
-    for (const subscriber of subscribers) subscriber.write(payload);
+    feed.send("identity", merged);
   }
   let actualPort = 0;
-  let memoryPressure: ResourceSample["memoryPressure"] = "unknown";
-  const refreshMemoryPressure = async () => {
-    memoryPressure = await (options.memoryPressure ?? readMacMemoryPressure)();
-  };
-  /** Three tries at a reading before a review is told it cannot start. */
-  const settleMemoryPressure = async () => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (resources.current().lastSample?.memoryPressure !== "unknown" && resources.current().lastSample) return;
-      if (attempt) await new Promise((done) => setTimeout(done, 1_000));
-      await refreshMemoryPressure();
-      resources.sample({ rssBytes: process.memoryUsage().rss, memoryPressure, eventLoopLagMs: 0 });
-    }
-  };
-  const slot = options.serialReviews
+  let closing = false;
+  const memory = new MemoryHold(options.memoryHoldTiming);
+  /** Reviews that have had a turn since the service started. */
+  const worked = new Set<string>();
+  const slot: ReviewSlot | undefined = options.serialReviews
     ? new ReviewSlot(
         (runId) => publish(runId),
-        options.pauseOnUnknownPressure ? settleMemoryPressure : undefined,
+        // Nothing was watching memory at rest, so look before admitting work.
+        () => monitor.fresh(options.pauseOnUnknownPressure ? 3 : 1),
+        (runId) => {
+          worked.add(runId);
+          noteChange(runId);
+        },
       )
     : undefined;
-  const memory = new MemoryHold(options.memoryHoldTiming);
-  void refreshMemoryPressure();
-  const memoryPressureInterval = setInterval(() => {
-    void refreshMemoryPressure();
-  }, 5_000);
-  memoryPressureInterval.unref();
-  let expectedResourceTick = performance.now() + 1_000;
-  const resourceInterval = setInterval(() => {
-    const now = performance.now();
-    const state = resources.sample({
-      rssBytes: process.memoryUsage().rss,
-      memoryPressure,
-      eventLoopLagMs: Math.max(0, now - expectedResourceTick),
+  const activeReviews = (): number => Math.max(coordinator.activeCount(), slot?.busy ? 1 : 0);
+  const monitor: ResourceMonitor = new ResourceMonitor(resources, {
+    read: () => (options.memoryPressure ?? readMacMemoryPressure)(),
+    busy: () => activeReviews() > 0,
+    // Only a review that takes turns is sure to be seen before it starts.
+    always: !slot,
+    sampled(admitted) {
+      memory.check(admitted && !options.holdReason?.());
+      const { degraded, admitHeavyWork } = resources.current();
+      // Edge-detected inside the adviser service.
+      advisorService.noteResourceState({ degraded, admitHeavyWork });
+      noteChange();
+    },
+    updated: () => publishSystem(),
+  });
+
+  const systemState = () => ({ ...resources.current(), legacyTasksEnabled: legacyTasksRoot !== null });
+  let shownSystem = "normal";
+  /** Tells pages when work is held back, eases, or is held for another reason. */
+  function publishSystem(): void {
+    const { degraded, lastSample } = resources.current();
+    const now = degraded ? `held ${lastSample?.memoryPressure}` : "normal";
+    if (now === shownSystem) return;
+    shownSystem = now;
+    feed.send("system", systemState());
+  }
+
+  let reportedActivity = 0;
+  const reviewsToNote = new Set<string>();
+  const noted = new Map<string, string>();
+  let noting = false;
+  /**
+   * Every start, finish, pause and wait passes through the slot or `publish`.
+   * Counts settle once the current step has run to its end, so look just after.
+   */
+  function noteChange(runId?: string): void {
+    if (runId && worked.has(runId)) reviewsToNote.add(runId);
+    if (noting || closing) return;
+    noting = true;
+    setImmediate(() => {
+      noting = false;
+      if (closing) return;
+      const active = activeReviews();
+      if (active !== reportedActivity) options.onActivity?.((reportedActivity = active));
+      monitor.wake();
+      const runs = [...reviewsToNote];
+      reviewsToNote.clear();
+      for (const id of runs) noteReview(id);
     });
-    expectedResourceTick = now + 1_000;
-    memory.check(state.admitHeavyWork && !options.holdReason?.());
-    // Edge-detected inside the adviser service; this is the existing sampler,
-    // not a new poll loop.
-    advisorService.noteResourceState({
-      degraded: state.degraded,
-      admitHeavyWork: state.admitHeavyWork,
-    });
-  }, 1_000);
-  resourceInterval.unref();
+  }
+
+  function noteReview(id: string): void {
+    if (!options.onNotice) return;
+    let run: RunProjection = projectionForView(id) as RunProjection;
+    // A review that has its result still has providers to close, and perhaps a
+    // Gemini review to hand on to. It is over when it gives up its turn.
+    if (run.completedAt && slot?.holds(id)) return;
+    if (run.completedAt && run.goal?.workflow === "planning" && run.goal.autoCouncil) {
+      const next = store.listRunIds().find((other) => store.projection(other).goal?.council?.runId === id);
+      if (next) run = projectionForView(next) as RunProjection;
+    }
+    const kind = noticeKind(run);
+    const key = kind && [kind, run.actions.at(-1)?.id ?? run.completedAt ?? run.seq].join(" ");
+    if (!kind || !key || noted.get(run.runId) === key) return;
+    noted.set(run.runId, key);
+    options.onNotice({ runId: run.runId, kind, title: shortTitle(run.goal?.goal ?? "") });
+  }
 
   function expectedOrigin(request: IncomingMessage): string {
     return `http://${request.headers.host}`;
@@ -338,9 +385,8 @@ export function createCollabServer(options: CollabServerOptions) {
   function publish(runId: string): void {
     // A Council can wait for its turn before it has any events of its own.
     if (!store.projection(runId).goal) return;
-    const projection = projectionForView(runId);
-    const payload = `event: projection\ndata: ${JSON.stringify(projection)}\n\n`;
-    for (const subscriber of subscribers) subscriber.write(payload);
+    feed.changedReview(runId);
+    noteChange(runId);
   }
 
   function projectionForView(runId: string) {
@@ -503,10 +549,7 @@ export function createCollabServer(options: CollabServerOptions) {
       }
       if (request.method === "GET" && url.pathname === "/api/system") {
         sessionFor(request);
-        json(response, 200, {
-          ...resources.current(),
-          legacyTasksEnabled: legacyTasksRoot !== null,
-        });
+        json(response, 200, systemState());
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/workspace/pick") {
@@ -743,8 +786,8 @@ export function createCollabServer(options: CollabServerOptions) {
           Connection: "keep-alive",
         });
         response.write("event: ready\ndata: {}\n\n");
-        subscribers.add(response);
-        request.on("close", () => subscribers.delete(response));
+        response.write(`event: system\ndata: ${JSON.stringify(systemState())}\n\n`);
+        feed.add(response);
         return;
       }
       if (request.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
@@ -805,12 +848,16 @@ export function createCollabServer(options: CollabServerOptions) {
       return { port: actualPort, url, launchUrl: `${url}/#${sessions.capability}` };
     },
     async close(): Promise<void> {
-      clearInterval(resourceInterval);
-      clearInterval(memoryPressureInterval);
+      closing = true;
+      monitor.stop();
       await coordinator.shutdown();
       await advisorService.shutdown();
-      for (const subscriber of subscribers) subscriber.end();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      feed.close();
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      // A page that never finishes reading must not hold up quitting.
+      const impatient = setTimeout(() => server.closeAllConnections(), 1_000);
+      await closed;
+      clearTimeout(impatient);
       store.close();
     },
   };

@@ -30,8 +30,22 @@ const STOP_DEADLINE_MS = 20_000;
 
 // Libraries may print. Keep stdout for the protocol alone.
 const write = process.stdout.write.bind(process.stdout);
-process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
-const send = (message: Record<string, unknown>) => void write(JSON.stringify(message) + "\n");
+const send = (message: object) => void write(JSON.stringify(message) + "\n");
+// The app can vanish between two lines. Its closed input is what ends this
+// service, in order; a failed write must not end it first.
+process.stdout.on("error", () => {});
+
+// Kept logs are bounded, and one repeated complaint must not fill the disk.
+// Node reports its own crashes past this limit, straight to the file.
+const LOG_LIMIT = 2 * 1024 * 1024;
+let logged = 0;
+const log = process.stderr.write.bind(process.stderr);
+process.stderr.write = ((chunk: string | Uint8Array, ...rest: []) => {
+  const room = logged <= LOG_LIMIT;
+  if (room) logged += chunk.length;
+  return log(!room ? "" : logged > LOG_LIMIT ? "This log is full. Later messages are left out.\n" : chunk, ...rest);
+}) as typeof process.stderr.write;
+process.stdout.write = process.stderr.write;
 
 async function start(config: DesktopConfig) {
   mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
@@ -80,6 +94,8 @@ async function start(config: DesktopConfig) {
     pauseOnUnknownPressure: true,
     uiDirectory: resolve(here, "../../ui/dist"),
     desktop: true,
+    onActivity: (active) => send({ type: "activity", active }),
+    onNotice: (notice) => send({ type: "notice", ...notice }),
     ...(config.simulate && config.sessionLifetimeMs ? { sessionLifetimeMs: config.sessionLifetimeMs } : {}),
     ...(simulation
       ? { critic: simulation.critic, planning: { codexBinary: "/simulated", portFactory: simulation.factory } }
@@ -102,12 +118,6 @@ async function start(config: DesktopConfig) {
     throw error;
   }
 
-  let active = 0;
-  const activity = setInterval(() => {
-    const next = app.coordinator.activeCount();
-    if (next !== active) send({ type: "activity", active: (active = next) });
-  }, 250);
-
   return {
     app,
     ready: { type: "ready", url: address.url, capability: app.sessions.launchCapability() },
@@ -122,7 +132,6 @@ async function start(config: DesktopConfig) {
       }
     },
     async close() {
-      clearInterval(activity);
       for (const done of pickers.values()) done(null);
       // Providers are asked to stop first. After the deadline, the ones still
       // verifiably ours are ended, then storage is released.
