@@ -620,6 +620,11 @@ export interface PlanningProjection {
     answeredDuringCall?: boolean;
     session?: { id: string; projectId?: string; title: string; archived?: boolean };
     key: string; role: ProviderRole; phase: string; output: unknown; durationMs: number;
+    /**
+     * Recorded on usage steps when a call overlapped the other provider's: the
+     * time this call added to the review. Otherwise it equals durationMs.
+     */
+    elapsedMs?: number;
     usage: { input: number; cachedInput: number; output: number; reasoning: number };
     usageComplete: boolean;
   }>;
@@ -634,6 +639,16 @@ export interface PlanningProjection {
   fulfillment: "pending" | "met" | "unmet";
   evidenceStatus: "not_assessed" | "supplied_context" | "unsupported_claims";
   issues: string[];
+}
+
+/**
+ * Time a review has spent on provider work, which is what its time limit counts.
+ * While both providers work at once the time counts once. Reviews recorded when
+ * calls ran one after the other have no elapsedMs, and their durations add up.
+ */
+export function planningElapsedMs(planning: Pick<PlanningProjection, "steps">): number {
+  return planning.steps.reduce((ms, step) => step.phase === "usage"
+    ? ms + Math.max(0, step.elapsedMs ?? step.durationMs) : ms, 0);
 }
 
 /** A clarification replaces current reviews while preserving the history of older drafts. */
