@@ -370,6 +370,23 @@ describe('a question Codex asks during its call', () => {
     expect(r.run.planning!.answers).toHaveLength(1);
   });
 
+  it('is all that is left to do when the service restarts while both were running', async () => {
+    const r = rig();
+    r.start();
+    await r.pair();
+    void native(r);
+    expect(r.run.workers.claude.state).toBe('working');
+    // Another service on the same history, as after a crash.
+    const store = new EventStore(r.file);
+    const next = new Coordinator(store, { codexBinary: '/unused', planning: { portFactory: () => fixturePort() } });
+    onTestFinished(async () => { await next.shutdown(); store.close(); });
+    const run = store.projection(r.id);
+    expect(run.actions).toMatchObject([{ title: 'Codex needs your input' }]);
+    expect(Object.values(run.workers).map(w => w.state)).not.toContain('working');
+    await next.decideAction(r.id, run.actions[0]!.id, 'Answer', 'Two hours.');
+    await vi.waitFor(() => expect(store.projection(r.id).state).toBe('completed_consensus'), { timeout: 5_000 });
+  });
+
   it('drops a question Claude asked before that answer', async () => {
     const r = rig();
     r.start();

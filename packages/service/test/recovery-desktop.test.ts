@@ -60,6 +60,7 @@ describe("a crash at any provider handoff", () => {
     const [id] = app.store.listRunIds() as [string];
     const [card] = app.store.projection(id).actions;
     expect(card).toMatchObject({ title: "Resume saved planning work", actions: ["Retry collaboration", "Cancel"] });
+    for (const worker of Object.values(app.store.projection(id).workers)) expect(worker.state).not.toBe("working");
     // Interrupted attempts stay counted against the allowance.
     const counted = () => Object.values(app.store.projection(id).budgets.provider).reduce((n, b) => n + b.consumed, 0);
     expect(counted()).toBe(bothSent ? at + 1 : at);

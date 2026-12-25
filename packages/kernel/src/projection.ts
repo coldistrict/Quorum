@@ -207,6 +207,11 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
       if (provider(payload.role)) {
         next.workers[payload.role].state =
           event.type === "permission_requested" ? "waiting_permission" : "waiting_user_input";
+      } else if (next.planning && event.type === "needs_input") {
+        // Saved only once no call is running. After a crash nothing else says so.
+        for (const role of PROVIDER_ROLES) {
+          if (next.workers[role].state === "working") next.workers[role].state = "waiting_handoff";
+        }
       }
       break;
     case "permission_decided":
