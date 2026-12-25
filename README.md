@@ -34,7 +34,7 @@ npm run app:build
 
 **Differences from Duet.** Quorum never uses prepaid credits; it stops at the subscription limit. It runs one review at a time and queues the rest. It does not start execution runs or the adviser, and does not browse legacy tasks. Saved execution runs can be read and cancelled.
 
-**Low memory.** A review starts no new call while the Mac is short of memory. It continues by itself once memory has stayed normal for 30 seconds, waiting longer (up to 5 minutes) if it keeps pausing without getting further. You can still retry or cancel it. This lasts while Quorum is running; after a quit or restart, press **Retry** or **Resume saved work**.
+**Low memory.** When the Mac starts to run short of memory, Codex and Claude take turns instead of working at the same time. When it is short, a review starts no new call. It continues by itself once memory has stayed normal for 30 seconds, waiting longer (up to 5 minutes) if it keeps pausing without getting further. You can still retry or cancel it. This lasts while Quorum is running; after a quit or restart, press **Retry** or **Resume saved work**.
 
 **Quitting and recovery.** Closing the window keeps reviews running. Quitting during a review asks first; logging out does not. After a crash or a forced stop, Quorum ends any provider process it can prove it started, sends nothing by itself, and offers to resume from the last saved stage. The interrupted call still counts against the review's allowance.
 
@@ -96,9 +96,11 @@ If the bundled runtime reports a missing Claude login, `npm run login:claude` la
 | Standard (default) | 1 | 1 | 9 | 16 | 12 minutes |
 | Deep review | Up to 10 | Up to 10 | 30 | 60 | 120 minutes |
 
-The last three columns are the defaults when the fields are blank. Increasing a budget alone does not add rounds. Choose **Deep review** for a back-and-forth exchange. Both providers first write independent proposals, then each critiques the other’s proposal. In subsequent rounds both see the previous pair of replies. Agreement, repeated objections or a limit can end the exchange early. Codex then combines the findings and both providers check the same draft. A revision changes this combined answer and triggers two fresh reviews. Disagreement can remain in the result.
+The last three columns are the defaults when the fields are blank. Increasing a budget alone does not add rounds. Choose **Deep review** for a back-and-forth exchange. Both providers first write independent proposals at the same time, then each critiques the other’s proposal. In subsequent rounds both see the previous pair of replies. Agreement, repeated objections or a limit can end the exchange early. Codex then combines the findings and both providers check the same draft. A revision changes this combined answer and triggers two fresh reviews. Disagreement can remain in the result.
 
 The first complete pass needs seven calls (four for the author and three for the other reviewer). Each extra challenge round uses two calls. Each revision and its reviews use three. Both stages share the same budget. For example, after ten challenge rounds and the first reviewed answer, Codex has used 13 calls and Claude has used 12. At 30 calls each, up to eight full revisions fit. Clarifications, retries and corrections also consume calls. The app reserves calls for synthesis and both reviews before adding a round.
+
+**Provider work** is the time in which at least one provider is working on the review. Codex and Claude work at the same time on their proposals, on each round of critiques and on each pair of final reviews; that time counts once. Waiting for you, for memory or for another review doesn’t count, nor does time the Mac spends asleep. Reviews from earlier versions ran one call at a time, so their calls simply add up. If one provider stops while the other is still working, the other finishes and its work is saved before the app asks you what to do.
 
 Deep review also estimates the time needed to finish, using each provider’s longest recorded call in the task. It may end the debate early or keep the last reviewed draft if another revision and both reviews are unlikely to fit. A clarification that changes the brief still requires a fresh draft. A slow call can still reach the hard time limit.
 

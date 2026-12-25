@@ -10,6 +10,18 @@ export function documentDigest(document: PlanningDocument): string {
   return digest({ title, body, assumptions, nextSteps, claims, conditions, dispositions, changes, unresolved });
 }
 
+/**
+ * Challenge rounds started, as `context:round`. The two replies of a round are
+ * independent and can be recorded in either order, so a round that one provider
+ * has answered counts once, whichever provider it was.
+ */
+export function debateRounds(planning: Pick<PlanningProjection, 'steps'>): Set<string> {
+  return new Set(planning.steps.filter(s => s.phase === 'cross_review').map(s => {
+    const [context, reply] = s.key.split('|');
+    return `${context}:${reply?.split(':')[2] ?? 1}`;
+  }));
+}
+
 /** A deep review must synthesize the fresh debate after a clarification.
  * Document numbers are unique within a run, including across clarifications. */
 export function draftPredatesAnswer(planning: PlanningProjection): boolean {

@@ -138,7 +138,8 @@ describe("a review that paused for memory", () => {
     expect(f.run(f.source).actions[0]!.title).toBe("Planning paused for system resources");
     f.stillShort();
     await settle();
-    expect(f.keys).toHaveLength(1);
+    // Both proposals were admitted while memory was free. Nothing followed them.
+    expect(f.keys).toHaveLength(2);
     f.freeMemory();
     await f.done(f.source);
     expect(f.run(f.source).state).toBe("completed_consensus");
@@ -165,7 +166,7 @@ describe("a review that paused for memory", () => {
     f.freeMemory();
     await settle();
     expect(f.run(f.source).state).toBe("cancelled");
-    expect(f.keys).toHaveLength(1);
+    expect(f.keys).toHaveLength(2);
     expect(f.coordinator.activeCount()).toBe(0);
   });
 
@@ -189,7 +190,7 @@ describe("a review that paused for memory", () => {
     await f.restart();
     f.freeMemory();
     await settle();
-    expect(f.keys).toHaveLength(1);
+    expect(f.keys).toHaveLength(2);
     expect(f.run(f.source).actions[0]!.actions).toContain("Retry collaboration");
   });
 });

@@ -18,7 +18,7 @@ import { canonicalJson, digest, newId, sha256 } from "./canonical.ts";
 import { KernelError } from "./errors.ts";
 import { councilOrigin } from "./council.ts";
 import { applyEvent, replay, replayOwned } from "./projection.ts";
-import { draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
+import { debateRounds, draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
 import type { UsageRecord } from "./overhead.ts";
 
 const GENESIS_HASH = "0".repeat(64);
@@ -764,22 +764,24 @@ export class EventStore {
       const profile = projection.goal!.planningProfile ?? 'standard';
       const limits = getPlanningLimits(profile);
       if (command.type === 'debate_finished') {
-        const turns = p.steps.filter(s => s.phase === 'cross_review');
-        const hasPair = turns.some(s => s.key === `${p.answers.length}|cross:claude`);
-        const prior = turns.filter(s => s.role === 'codex' && !s.key.startsWith(`${p.answers.length}|`)).length;
+        const context = `${p.answers.length}|`;
+        const hasPair = PROVIDER_ROLES.every(role => p.steps.some(s => s.phase === 'cross_review' && s.key === `${context}cross:${role}`));
+        const earlier = debateRounds({ steps: p.steps.filter(s => !s.key.startsWith(context)) }).size;
         if (profile !== 'deep' || !projection.barrierReleased || p.debateStop ||
-            (!hasPair && prior < limits.maxRounds) || typeof payload.reason !== 'string' || !payload.reason.trim()) {
+            (!hasPair && earlier < limits.maxRounds) || typeof payload.reason !== 'string' || !payload.reason.trim()) {
           throw new Error('DEBATE_SEQUENCE_INVALID');
         }
       }
       if (command.type === 'planning_step' && payload.step?.phase === 'cross_review' && profile === 'deep') {
-        const turns = p.steps.filter(s => s.phase === 'cross_review');
-        const round = turns.filter(s => s.role === 'claude' && s.key.startsWith(`${p.answers.length}|`)).length + 1;
+        // Either provider may answer a round first. Neither may answer the next
+        // one until both replies to this one are saved.
+        const answered = (role: string) => p.steps.filter(s =>
+          s.phase === 'cross_review' && s.role === role && s.key.startsWith(`${p.answers.length}|`)).length;
+        const peer = command.actor === 'codex' ? 'claude' : 'codex';
+        const round = answered(command.actor) + 1;
         const key = `${p.answers.length}|cross:${command.actor}${round > 1 ? ':' + round : ''}`;
-        const previous = turns.at(-1);
-        if (p.debateStop || payload.step.key !== key ||
-            (command.actor === 'codex' && turns.filter(s => s.role === 'codex').length >= limits.maxRounds) ||
-            (command.actor === 'claude' && previous?.key !== key.replace('claude', 'codex'))) {
+        if (p.debateStop || payload.step.key !== key || answered(peer) < round - 1 ||
+            debateRounds({ steps: [...p.steps, payload.step] }).size > limits.maxRounds) {
           throw new Error('DEBATE_SEQUENCE_INVALID');
         }
       }

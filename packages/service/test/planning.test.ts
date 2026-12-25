@@ -37,7 +37,9 @@ describe('planning workflow through the coordinator and event store (zero live c
   it('rejects a revision that only changes metadata',async()=>{const f=setup({reject:true,unchanged:true});await f.run();expect(f.store.projection(f.id).actions[0]?.body).toContain('UNCHANGED');expect(f.store.projection(f.id).completedAt).toBeNull();f.store.close();});
   it('preserves legitimate disagreement without inventing consensus or endless revision',async()=>{const f=setup({disagree:true});await f.run();const p=f.store.projection(f.id);expect(p.state).toBe('completed_disagreement');expect(p.planning?.reviews.find(r=>r.reviewer==='claude')?.rationale).toContain('preference tradeoff');expect(f.calls).toHaveLength(7);f.store.close();});
   it('a bounded extension addresses the issue in a new revision, then stops',async()=>{const f=setup({alwaysReject:true});await f.run();let p=f.store.projection(f.id);expect(p.planning?.documents).toHaveLength(2);const card=p.actions[0]!;await expect(f.coordinator.decideAction(f.id,card.id,'Extend budget','')).rejects.toThrow('DETAILS');await f.coordinator.decideAction(f.id,card.id,'Extend budget','Make the plan fit the two-session limit.');await settle(f);p=f.store.projection(f.id);expect(p.planning?.documents).toHaveLength(3);expect(p.state).toBe('completed_disagreement');expect(f.calls).toHaveLength(13);f.store.close();});
-  it('routes clarification to a real card and resumes the same stage with the supplied answer',async()=>{const f=setup({clarify:true});await f.run();const card=f.store.projection(f.id).actions[0]!;expect(card.kind).toBe('needs_input');await expect(f.coordinator.decideAction(f.id,card.id,'Answer','')).rejects.toThrow('DETAILS');await f.coordinator.decideAction(f.id,card.id,'Answer','Two hours each week.');await settle(f);expect(f.store.projection(f.id).state).toBe('completed_consensus');expect(f.calls[1]?.prompt).toContain('Two hours each week.');expect(f.calls.filter(c=>c.phase==='proposal')).toHaveLength(3);f.store.close();});
+  it('routes clarification to a real card and resumes the same stage with the supplied answer',async()=>{const f=setup({clarify:true});await f.run();const card=f.store.projection(f.id).actions[0]!;expect(card.kind).toBe('needs_input');await expect(f.coordinator.decideAction(f.id,card.id,'Answer','')).rejects.toThrow('DETAILS');await f.coordinator.decideAction(f.id,card.id,'Answer','Two hours each week.');await settle(f);expect(f.store.projection(f.id).state).toBe('completed_consensus');
+    // Both first proposals had left when Codex asked. Both start again with the answer.
+    expect(f.calls.slice(2).every(c=>c.prompt.includes('Two hours each week.'))).toBe(true);expect(f.calls.filter(c=>c.phase==='proposal')).toHaveLength(4);f.store.close();});
   it('persists and exports readable documents with matching revision history',async()=>{const f=setup({reject:true});await f.run();const p=f.store.projection(f.id);const exported=exportRun(f.store,f.id,join(f.root,'export'));expect(exported.files.some(p=>p.endsWith('document.md'))).toBe(true);expect(readFileSync(join(f.root,'export/document.md'),'utf8')).toContain(p.planning!.documents.at(-1)!.body);expect(f.store.verifyHashChain(f.id).ok).toBe(true);f.store.close();const reopened=new EventStore(join(f.root,'test.sqlite'));reopened.rebuildAllProjections();expect(reopened.projection(f.id).planning).toEqual(p.planning);reopened.close();});
   it('blocks honestly when a provider is unavailable and permits cancellation',async()=>{const f=setup({unavailable:true});await f.run();expect(f.calls).toHaveLength(0);expect(f.store.projection(f.id).state).toBe('preflight_blocked');expect(f.store.projection(f.id).planning?.reviews).toHaveLength(0);await f.coordinator.cancelRun(f.id);expect(f.store.projection(f.id).state).toBe('cancelled');f.store.close();});
   it('snapshots selected project sources without changing them; rejects symlink escapes',async()=>{const f=setup();const source=join(f.root,'source');mkdirSync(source);writeFileSync(join(source,'README.md'),'# Source\nRead only original.');const id=f.coordinator.createRun({goal:'Plan using supplied project.',workspace:source},true);await(f.coordinator as any).planner().run(id);expect(readFileSync(join(source,'README.md'),'utf8')).toBe('# Source\nRead only original.');expect(f.store.projection(id).planning?.context.some(e=>e.source==='README.md')).toBe(true);symlinkSync('/etc/hosts',join(source,'escape.txt'));expect(()=>f.coordinator.createRun({goal:'Plan',workspace:source,attachmentPaths:['escape.txt']},true)).toThrow('OUTSIDE');f.store.close();});
@@ -59,9 +61,12 @@ describe('planning failure and recovery boundaries',()=>{
     await f.run();
     const p = f.store.projection(f.id);
     expect(p.actions[0]?.body).toContain(error);
-    expect(p.planning?.steps.map(s => s.phase)).toEqual(['model_identity', 'usage']);
-    expect(p.planning?.steps.at(-1)).toMatchObject({ responseReceived: true, usage: { output: 50 } });
-    expect(p.planning?.attempts).toHaveLength(1);
+    // Both proposals were running. Each call's records stay together.
+    const steps = p.planning!.steps;
+    expect(steps.map(s => s.phase)).toEqual(['model_identity', 'usage', 'model_identity', 'usage']);
+    expect(steps.filter(s => s.phase === 'usage')).toMatchObject([{ responseReceived: true, usage: { output: 50 } }, { responseReceived: true, usage: { output: 50 } }]);
+    expect(steps.map(s => s.attemptId)).toEqual(p.planning!.attempts!.flatMap(a => [a.id, a.id]));
+    expect(p.actions).toHaveLength(1);
     f.store.close();
   });
 
@@ -77,10 +82,11 @@ describe('planning failure and recovery boundaries',()=>{
     await f.run();
     f.store.rebuildAllProjections();
     const p = f.store.projection(f.id).planning!;
-    const usage = p.steps.filter(s => s.phase === 'usage');
-    expect(usage.map(s => s.responseReceived)).toEqual([true, false]);
-    expect(usage.map(s => s.usageComplete)).toEqual([false, false]);
-    expect(usage.map(s => s.attemptId)).toEqual(p.attempts?.map(a => a.id));
+    // Matched by attempt: two calls that ran at once can end in either order.
+    expect(p.attempts?.map(a => a.role)).toEqual(['codex', 'claude']);
+    const usage = p.attempts!.map(a => p.steps.filter(s => s.phase === 'usage' && s.attemptId === a.id));
+    expect(usage.map(s => s.map(u => u.responseReceived))).toEqual([[true], [false]]);
+    expect(usage.map(s => s.map(u => u.usageComplete))).toEqual([[false], [false]]);
     f.store.close();
   });
   it('resumes a saved clarification after a service restart',async()=>{
@@ -91,10 +97,11 @@ describe('planning failure and recovery boundaries',()=>{
     expect(store.projection(f.id).planning?.status).toBe('ready');store.close();
   });
   it('cancels an active provider call, preserves earlier work, and starts no next stage',async()=>{
-    let called=0,closed=false;let release:(value:any)=>void=()=>{};
-    const f=setup({}, {portFactory:()=>({...fixturePort(),call:async()=>{called++;return new Promise(resolve=>{release=resolve;});},close:async()=>{closed=true;release({output:{question:'',result:null},usage:{input:0,cachedInput:0,output:0,reasoning:0}});}})});
+    let called=0,closed=false;const release:Array<(value:any)=>void>=[];
+    const f=setup({}, {portFactory:()=>({...fixturePort(),call:async()=>{called++;return new Promise(resolve=>{release.push(resolve);});},close:async()=>{closed=true;for(const done of release)done({output:{question:'',result:null},usage:{input:0,cachedInput:0,output:0,reasoning:0}});}})});
     const work=f.run();for(let i=0;i<50 && !called;i++)await new Promise(r=>setTimeout(r,5));
-    await f.coordinator.cancelRun(f.id);await work;expect(closed).toBe(true);expect(called).toBe(1);expect(f.store.projection(f.id).state).toBe('cancelled');f.store.close();
+    // Both proposals are running, and both are waited for.
+    await f.coordinator.cancelRun(f.id);await work;expect(closed).toBe(true);expect(called).toBe(2);expect(f.store.projection(f.id).state).toBe('cancelled');f.store.close();
   });
   it('refuses forged completion and stale document reviews at the durable boundary',async()=>{
     const f=setup({alwaysReject:true});await f.run();const p=f.store.projection(f.id);const old=p.planning!.reviews[0]!;
@@ -385,8 +392,9 @@ describe('planning stage retry and context boundaries', () => {
     }) });
     await f.run();
     expect(f.store.projection(f.id).state).toBe('completed_consensus');
-    expect(calls.filter(c => c.phase === 'review' && c.role === 'codex')).toHaveLength(2);
-    expect(calls.at(-2)?.prompt).toContain(code);
+    const reviews = calls.filter(c => c.phase === 'review' && c.role === 'codex');
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1]!.prompt).toContain(code);
     f.store.close();
   });
 
@@ -475,9 +483,11 @@ describe('planning stage retry and context boundaries', () => {
     expect(p.state).toBe('completed_consensus');
     expect(p.planning!.reviews.every(r => r.contextVersion === 1)).toBe(true);
     expect(p.planning!.steps.some(s => s.key === '0|cross:codex')).toBe(false);
-    expect(p.planning!.steps.filter(s => s.answeredDuringCall).map(s => s.role)).toEqual(['codex']);
+    // Claude was answering the same round, so its reply is out of date as well.
+    expect(p.planning!.steps.some(s => s.key === '0|cross:claude')).toBe(false);
+    expect(p.planning!.steps.filter(s => s.answeredDuringCall).map(s => s.role).sort()).toEqual(['claude', 'codex']);
     expect(calls.filter(c => c.key.startsWith('1|proposal:')).map(c => c.role)).toEqual(['codex', 'claude']);
-    expect(calls.slice(3).every(c => c.prompt.includes('Two hours.'))).toBe(true);
+    expect(calls.filter(c => c.key.startsWith('1|')).every(c => c.prompt.includes('Two hours.'))).toBe(true);
     expect(p.planning!.steps.filter(s => s.phase === 'usage')).toHaveLength(calls.length);
     f.store.close();
   });
@@ -532,7 +542,8 @@ describe('planning stage retry and context boundaries', () => {
     await settle(f);
     expect(f.store.projection(f.id).state).toBe('completed_consensus');
     expect(started).toBe(2);
-    expect(calls).toHaveLength(8);
+    // Two proposals before the answer, then all seven stages with it.
+    expect(calls).toHaveLength(9);
     f.store.close();
   });
 });

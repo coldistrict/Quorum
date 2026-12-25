@@ -524,8 +524,8 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
         if (stopped) {
           const reasons = {
             ...GEMINI_GATES,
-            drift: "The Gemini session changed. Duet withheld the final response.",
-            resources: "System resources are low. Duet stopped before contacting Gemini.",
+            drift: "The Gemini session changed, so the final response was not sent.",
+            resources: "System resources are low. The review stopped before contacting Gemini.",
             readiness:
               "Gemini unavailable. Check Antigravity, subscription allowance and the selected model. No further calls.",
             connection: "The Gemini connection check failed. No project content was sent.",

@@ -119,6 +119,9 @@ export interface CoordinatorOptions {
   };
 }
 
+const nativeQuestionText = (questions: Array<{ id: string; question: string; options?: string[] }>) =>
+  questions.map(q => `${q.id}: ${q.question} ${(q.options ?? []).join(' / ')}`).join('\n');
+
 interface PendingApproval {
   runId: string;
   role: ProviderRole;
@@ -419,7 +422,8 @@ export class Coordinator {
       this.options.publish?.(runId); return;
     }
     if (projection.planning && label !== 'Cancel') {
-      if (label === 'Answer') this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `answer:${cardId}`, payload: { cardId, question: card.body, answer: suppliedDetails } });
+      // A question Codex asked itself can carry a note on why its call ended.
+      if (label === 'Answer') this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `answer:${cardId}`, payload: { cardId, question: card.questions ? nativeQuestionText(card.questions) : card.body, answer: suppliedDetails } });
       else if (label === 'Extend budget') {
         this.append({ runId, actor: 'user', type: 'planning_extension', idempotencyKey: `extend:${cardId}`, payload: { cardId, focus: suppliedDetails } });
         for (const role of ['codex','claude'] as const) {
@@ -613,10 +617,36 @@ export class Coordinator {
     await Promise.all([this.planningRunner?.close(), this.council.close()]);
   }
   private planner(): PlanningRunner {
-    return this.planningRunner ??= new PlanningRunner(this.store, { codexBinary: this.options.codexBinary, ...(this.options.environment ? { environment: this.options.environment } : {}), publish: id => this.options.publish?.(id), admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true, resourceReason: () => this.options.resourceState?.().reason ?? null, onMemoryPause: (id, cardId) => this.holdPlanning(id, cardId), onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message), ...this.options.planning, ...(this.options.planningOnly ? { subscriptionOnly: true } : {}) });
+    return this.planningRunner ??= new PlanningRunner(this.store, {
+      codexBinary: this.options.codexBinary,
+      ...(this.options.environment ? { environment: this.options.environment } : {}),
+      publish: id => this.options.publish?.(id),
+      admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true,
+      resourceReason: () => this.options.resourceState?.().reason ?? null,
+      // Two providers at once need more memory than one. A Mac that is short of
+      // anything runs them in turn, before new work has to stop altogether.
+      overlap: () => { const r = this.options.resourceState?.(); return !r || !(r.degraded || r.serializeAgents); },
+      onMemoryPause: (id, cardId) => this.holdPlanning(id, cardId),
+      onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message),
+      onCallsEnded: id => this.releaseInputs(id),
+      ...this.options.planning,
+      ...(this.options.planningOnly ? { subscriptionOnly: true } : {}),
+    });
+  }
+
+  /**
+   * Codex no longer waits for these questions. Their cards stay, and an answer
+   * is then saved and continues the review like any other.
+   */
+  private releaseInputs(runId: string, answer?: string): void {
+    for (const [id, wait] of this.pendingInputs) {
+      if (wait.runId !== runId) continue;
+      this.pendingInputs.delete(id);
+      wait.resolve({ answers: answer === undefined ? {} : Object.fromEntries(wait.questions.map(q => [q.id, { answers: [answer] }])) });
+    }
   }
   private async stopActiveRun(runId: string): Promise<void> {
-    for (const [id, wait] of this.pendingInputs) if (wait.runId === runId) { this.pendingInputs.delete(id); wait.resolve({ answers: Object.fromEntries(wait.questions.map(q => [q.id, { answers: ['User cancelled the run. Stop.'] }])) }); }
+    this.releaseInputs(runId, 'User cancelled the run. Stop.');
     if (this.store.projection(runId).planning) { await this.planningRunner?.cancel(runId); return; }
     if (this.runnerPromise) {
       const runner = await this.runnerPromise;
@@ -877,7 +907,12 @@ export class Coordinator {
       if (projection.goal?.workflow === "council") { this.council.recover(runId); continue; }
       if (projection.planning) {
         const sent = Object.values(projection.budgets.provider).some((budget) => budget.consumed > 0);
-        if (!projection.actions.length) this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: `planning-recover:${projection.seq}`, payload: { card: { id: `planning_recover_${projection.seq}`, kind: 'needs_input', title: 'Resume saved planning work', body: sent ? 'The service restarted. Completed stages and revisions are saved. A pending provider call may have consumed usage without returning a result; retry resumes at the first incomplete stage.' : 'The service restarted before this review started. Nothing was sent. Retry starts it.', actions: ['Retry collaboration','Cancel'] } } });
+        // Codex had asked something while Claude worked. Only the question is left.
+        const [open] = projection.actions;
+        if (open?.kind === 'needs_input' && Object.values(projection.workers).some(worker => worker.state === 'working')) {
+          this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: `planning-recover:${projection.seq}`, payload: { card: open } });
+        }
+        if (!projection.actions.length) this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: `planning-recover:${projection.seq}`, payload: { card: { id: `planning_recover_${projection.seq}`, kind: 'needs_input', title: 'Resume saved planning work', body: sent ? 'The service restarted. Completed stages and revisions are saved. Any provider call that was running may have consumed usage without returning a result; retry resumes at the first incomplete stage.' : 'The service restarted before this review started. Nothing was sent. Retry starts it.', actions: ['Retry collaboration','Cancel'] } } });
         continue;
       }
       for (const card of projection.actions.filter((action) => action.kind === "permission")) {
@@ -1081,9 +1116,9 @@ export class Coordinator {
       const questions = message.params?.questions;
       if (!Array.isArray(questions) || !questions.length || questions.some((q: any) => typeof q.id !== 'string')) throw new Error('INVALID_PROVIDER_CLARIFICATION');
       const id = `native_input_${randomUUID()}`;
-      const body = questions.map((q: any) => `${q.id}: ${q.question} ${(q.options ?? []).map((o: any) => o.label).join(' / ')}`).join('\n');
       const result = new Promise<unknown>(resolve => this.pendingInputs.set(id, { runId, questions, resolve }));
-      this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: id, payload: { role: 'codex', card: { id, kind: 'needs_input', agent: 'codex', title: 'Codex needs your input', body: redactSecrets(body), questions: questions.map((q: any) => ({ id: q.id, question: redactSecrets(String(q.question)), options: (q.options ?? []).map((o: any) => redactSecrets(String(o.label))) })), detailsLabel: 'Answer each question by its ID', requiresDetailsFor: ['Answer'], actions: ['Answer','Cancel'] } } });
+      const shown = questions.map((q: any) => ({ id: q.id as string, question: redactSecrets(String(q.question)), options: (q.options ?? []).map((o: any) => redactSecrets(String(o.label))) as string[] }));
+      this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: id, payload: { role: 'codex', card: { id, kind: 'needs_input', agent: 'codex', title: 'Codex needs your input', body: nativeQuestionText(shown), questions: shown, detailsLabel: 'Answer each question by its ID', requiresDetailsFor: ['Answer'], actions: ['Answer','Cancel'] } } });
       this.options.publish?.(runId); return result;
     }
     const workspace = this.store.projection(runId).goal?.workspace;
