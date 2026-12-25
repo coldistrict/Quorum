@@ -62,6 +62,8 @@ export class ResourceGovernor {
 
 const TICK_MS = 1_000;
 const READ_MS = 5_000;
+/** Unreadable results in a row before memory counts as unknown. */
+const UNREADABLE = 3;
 
 /**
  * Watches memory and responsiveness while there is work to protect. At rest it
@@ -71,7 +73,10 @@ export class ResourceMonitor {
   private timer: NodeJS.Timeout | null = null;
   private pressure: ResourceSample["memoryPressure"] = "unknown";
   private readAt = -Infinity;
-  private reading: Promise<void> | null = null;
+  /** When memory was last known, by a clock that runs on while the Mac sleeps. */
+  private knownAt = -Infinity;
+  private unreadable = 0;
+  private reading: Promise<boolean> | null = null;
   private expected = 0;
   private late = 0;
   private lag = 0;
@@ -114,14 +119,49 @@ export class ResourceMonitor {
     this.timer.unref();
   }
 
-  private refresh(): Promise<void> {
+  /** Resolves to whether memory could be read. */
+  private refresh(): Promise<boolean> {
     this.readAt = this.now();
-    return (this.reading ??= this.options.read()
-      .catch(() => "unknown" as const)
+    if (this.reading) return this.reading;
+    let limit: NodeJS.Timeout | undefined;
+    // A tool that never answers must not leave the last reading in force.
+    const late = new Promise<"unknown">((done) => {
+      limit = setTimeout(() => done("unknown"), READ_MS + TICK_MS);
+      limit.unref?.();
+    });
+    return (this.reading = Promise.race([this.options.read().catch(() => "unknown" as const), late])
       .then((pressure) => {
-        this.pressure = pressure;
+        clearTimeout(limit);
         this.reading = null;
+        const known = this.accept(pressure);
+        // In force at once, not from the next tick.
+        if (this.timer) this.sample();
+        return known;
       }));
+  }
+
+  private accept(pressure: ResourceSample["memoryPressure"]): boolean {
+    if (pressure === "unknown") {
+      // One failure says nothing about memory. It is tried again a second later.
+      if (++this.unreadable >= UNREADABLE) this.pressure = "unknown";
+      return false;
+    }
+    this.pressure = pressure;
+    this.unreadable = 0;
+    this.knownAt = this.now();
+    return true;
+  }
+
+  /**
+   * What a stage that is about to start should go by. While work is watched, a
+   * reading is only this old if the Mac slept or its tools stopped answering.
+   * Until the next one arrives, nothing is held back but one call runs at a time.
+   */
+  current(): ResourceState {
+    const state = this.governor.current();
+    if (!this.timer || this.pressure === "unknown" || this.now() - this.knownAt <= 2 * READ_MS) return state;
+    void this.refresh();
+    return { ...state, serializeAgents: true };
   }
 
   private sample(): ResourceState {
@@ -139,14 +179,15 @@ export class ResourceMonitor {
     const now = this.now();
     const late = Math.max(0, now - this.expected);
     this.expected = now + TICK_MS;
-    // A Mac that slept makes one tick very late. Load makes every tick late, so
-    // only lateness that lasts is counted.
-    this.lag = Math.min(late, this.late);
-    this.late = late;
-    if (now - this.readAt >= READ_MS) void this.refresh();
+    // Load makes every tick late, so only lateness that lasts is counted. A Mac
+    // that slept makes one very late, or several if it wakes only for moments.
+    const slept = late >= READ_MS;
+    this.lag = slept ? 0 : Math.min(late, this.late);
+    this.late = slept ? 0 : late;
+    if (now - this.readAt >= (this.unreadable ? TICK_MS : READ_MS)) void this.refresh();
     const state = this.sample();
     // Memory was not watched while the Mac slept, so it has not "stayed normal".
-    this.options.sampled?.(state.admitHeavyWork && late < READ_MS);
+    this.options.sampled?.(state.admitHeavyWork && !slept);
   }
 
   /**
@@ -154,14 +195,16 @@ export class ResourceMonitor {
    * With `attempts`, an unreadable result is tried again before it is believed.
    */
   async fresh(attempts = 1): Promise<void> {
-    for (let attempt = 0; attempt < attempts; attempt++) {
+    let known = false;
+    for (let attempt = 0; attempt < attempts && !known; attempt++) {
       if (attempt) await new Promise((done) => setTimeout(done, 1_000));
       // One already on its way may have been taken before the work arrived.
       await this.reading;
-      await this.refresh();
-      this.sample();
-      if (this.pressure !== "unknown") return;
+      known = await this.refresh();
     }
+    // What was known during an earlier review says nothing about now.
+    if (!known) this.pressure = "unknown";
+    this.sample();
   }
 
   private rest(): void {

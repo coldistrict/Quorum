@@ -451,7 +451,7 @@ export function createCollabServer(options: CollabServerOptions) {
     ...(options.environment ? { environment: options.environment } : {}),
     resourceState: () => {
       const held = options.holdReason?.();
-      return held ? { ...resources.current(), admitHeavyWork: false, reason: held } : resources.current();
+      return held ? { ...monitor.current(), admitHeavyWork: false, reason: held } : monitor.current();
     },
     publish,
     publishActivity,
