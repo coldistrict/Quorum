@@ -1,0 +1,157 @@
+import type { ActionCard, ProviderRole } from "@collab/contracts";
+import { useState } from "preact/hooks";
+import { appName, desktop, signIn } from "./desktop.ts";
+import { Icon, PROVIDER_NAME, ProviderMark } from "./ui.tsx";
+
+export function ActionDrawer({
+  actions,
+  heldForMemory,
+  onRetry,
+  onAction,
+}: {
+  actions: ActionCard[];
+  /** The pause will be lifted without the person. */
+  heldForMemory?: boolean | undefined;
+  onRetry: (agent: ProviderRole) => void;
+  onAction: (card: ActionCard, label: string, details?: string) => void;
+}) {
+  const [details, setDetails] = useState<Record<string, string>>({});
+  // Cancelling from a reconciliation card ends the whole run; require a
+  // second, explicitly labelled click so a cleanup-minded click cannot
+  // kill a healthy collaboration.
+  const [questionAnswers, setQuestionAnswers] = useState<Record<string, Record<string, string>>>({});
+  const [armedCancel, setArmedCancel] = useState<string | null>(null);
+  return (
+    <aside class="card attention" aria-labelledby="actions-heading">
+      <div class="attention-head">
+        <span class="attention-icon" aria-hidden="true">
+          {Icon.message({ size: 18 })}
+        </span>
+        <div>
+          <p class="eyebrow">{heldForMemory ? "Paused for memory" : "Paused for you"}</p>
+          <h2 id="actions-heading">
+            {heldForMemory ? "This continues by itself" : `Your input is needed${actions.length > 1 ? ` (${actions.length})` : ""}`}
+          </h2>
+        </div>
+      </div>
+      {heldForMemory ? (
+        <p role="status">
+          Your Mac is low on memory. {appName} continues this review once memory has been free for a while, so you
+          can leave it. You can also retry now or cancel. If you quit {appName} first, press Retry next time.
+        </p>
+      ) : null}
+      {!actions.length ? <p>No user action is currently required.</p> : null}
+      {actions.map((action) => (
+        <article key={action.id} class="action-card">
+          <div class="action-card-head">
+            {action.agent ? <ProviderMark role={action.agent} size="sm" /> : null}
+            <h3>{action.title}</h3>
+          </div>
+          <p class="action-body">{action.body}</p>
+          {action.command ? (
+            <p>
+              <strong>Command/tool:</strong> <code>{action.command}</code>
+            </p>
+          ) : null}
+          {action.paths?.length ? (
+            <p>
+              <strong>Paths:</strong> {action.paths.join(", ")}
+            </p>
+          ) : null}
+          {action.questions?.length ? (
+            action.questions.map((question) => (
+              <label key={question.id}>
+                {question.question}
+                <textarea
+                  rows={2}
+                  value={questionAnswers[action.id]?.[question.id] ?? ""}
+                  onInput={(event) => {
+                    const answers = {
+                      ...questionAnswers[action.id],
+                      [question.id]: event.currentTarget.value,
+                    };
+                    setQuestionAnswers((current) => ({ ...current, [action.id]: answers }));
+                    setDetails((current) => ({
+                      ...current,
+                      [action.id]: action.questions!.every((q) => answers[q.id]?.trim())
+                        ? JSON.stringify(answers)
+                        : "",
+                    }));
+                  }}
+                />
+                {question.options?.length ? <small>Options: {question.options.join(" / ")}</small> : null}
+              </label>
+            ))
+          ) : action.requiresDetailsFor?.length ? (
+            <label class="action-details">
+              {action.detailsLabel ?? "Details"}
+              <textarea
+                value={details[action.id] ?? ""}
+                required
+                rows={4}
+                placeholder="Type your answer…"
+                onInput={(event) =>
+                  setDetails((current) => ({
+                    ...current,
+                    [action.id]: event.currentTarget.value,
+                  }))
+                }
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    const label = action.requiresDetailsFor?.length === 1 ? action.requiresDetailsFor[0] : undefined;
+                    if (label && action.actions.includes(label) && event.currentTarget.value.trim() && !event.repeat) {
+                      onAction(action, label, event.currentTarget.value);
+                    }
+                  }
+                }}
+              />
+              <small>
+                {action.requiresDetailsFor.length === 1
+                  ? `${desktop ? "⌘ Return" : "⌘ / Ctrl + Enter"} selects “${action.requiresDetailsFor[0]}”.`
+                  : `Needed for ${action.requiresDetailsFor.join(" or ")}.`}
+              </small>
+            </label>
+          ) : null}
+          <div class="button-row">
+            {desktop && action.kind === "preflight" && action.agent ? (
+              <button type="button" class="btn" onClick={() => signIn(action.agent!)}>
+                Sign in to {PROVIDER_NAME[action.agent]}
+              </button>
+            ) : null}
+            {action.actions.map((label, index) => {
+              const guardedCancel = label === "Cancel" && action.kind === "uncertain_effect";
+              const armed = guardedCancel && armedCancel === action.id;
+              const isCancel = label === "Cancel";
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  class={armed ? "btn btn-danger" : index === 0 && !isCancel ? "btn btn-primary" : "btn"}
+                  onClick={() => {
+                    if (label === "Retry preflight" && action.agent) {
+                      onRetry(action.agent);
+                      return;
+                    }
+                    if (guardedCancel && !armed) {
+                      setArmedCancel(action.id);
+                      return;
+                    }
+                    setArmedCancel(null);
+                    onAction(action, label, details[action.id] ?? "");
+                  }}
+                  disabled={
+                    action.requiresDetailsFor?.includes(label) === true &&
+                    !(details[action.id] ?? "").trim()
+                  }
+                >
+                  {armed ? "Click again to cancel the whole run" : isCancel ? "Cancel review" : label}
+                </button>
+              );
+            })}
+          </div>
+        </article>
+      ))}
+    </aside>
+  );
+}

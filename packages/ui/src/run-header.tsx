@@ -1,0 +1,244 @@
+import { getPlanningLimits, type RunProjection } from "@collab/contracts";
+import { CornerDownRight, Folder } from "lucide-preact";
+import { useEffect, useState } from "preact/hooks";
+import { billingLabel } from "./billing.tsx";
+import { reviewNames } from "./review-settings.tsx";
+import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, firstLine, humanize, relativeTime, runStatus } from "./ui.tsx";
+
+export function RunHeader({
+  run, connected,
+  now,
+  exportOutcome,
+  onCancel,
+  cancelling,
+  onContinue,
+  onExport,
+}: {
+  cancelling: boolean;
+  run: RunProjection;
+  now: number;
+  connected: boolean;
+  exportOutcome: { runId: string; destination: string } | null;
+  onCancel: () => void;
+  onContinue: () => void;
+  onExport: () => void;
+}) {
+  const status = !connected && !run.completedAt ? { label: "Reconnecting", tone: "muted" as const } : runStatus(run);
+  const started = run.goal?.createdAt;
+  // The first line of a brief is its title; the rest follows in body type.
+  // A long brief is clamped so the run's status and answer stay near the top;
+  // the full text remains in the heading for assistive technology and tests.
+  const goalText = (run.goal?.goal ?? "").trim();
+  const title = firstLine(goalText);
+  const details = goalText.slice(goalText.indexOf(title) + title.length);
+  const longBrief = goalText.length > 240 || goalText.split("\n").length > 4;
+  const [briefExpanded, setBriefExpanded] = useState(false);
+  useEffect(() => setBriefExpanded(false), [run.runId]);
+  const calls = run.council?.attempts.length ?? Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
+  const profile = run.goal?.planningProfile ?? "standard";
+  const defaults = getPlanningLimits(profile);
+  const limit = run.planning
+    ? run.goal?.usefulWorkBudget.combined ?? defaults.maxCalls
+    : Object.values(run.budgets.provider).reduce((n, b) => n + b.limit, 0);
+
+  const providerSummary = (
+    <div class="run-meta-line">
+      {(["codex", "claude"] as const).map((role) => (
+        <span key={role} class="run-meta-item">
+          <ProviderMark role={role} size="sm" />
+          <span>{PROVIDER_NAME[role]}: {billingLabel(run.billing[role])}</span>
+        </span>
+      ))}
+      <span class="run-meta-item">
+        {Icon.spark({ size: 13 })}
+        <span>{calls} of {limit} provider calls used</span>
+      </span>
+    </div>
+  );
+  return (
+    <section class="card run-header" aria-labelledby="run-goal-heading">
+      <div class="run-title-row">
+        <div class="run-title">
+          <p class="eyebrow">
+            {run.council ? "Council" : run.planning ? "Collaboration" : "Execution run"}
+            {started ? (
+              <>
+                {" · "}
+                <time dateTime={started} title={new Date(started).toLocaleString()}>
+                  started {relativeTime(started, now)}
+                </time>
+              </>
+            ) : null}
+            {run.completedAt ? (
+              <>
+                {" · "}
+                <time dateTime={run.completedAt}>finished {relativeTime(run.completedAt, now)}</time>
+              </>
+            ) : null}
+          </p>
+          <h2
+            id="run-goal-heading"
+            tabIndex={-1}
+            class={[title.length > 90 && "brief-long", longBrief && !briefExpanded && "brief-clamped"].filter(Boolean).join(" ") || undefined}
+          >
+            <span class="brief-title">{title}</span>
+            {details ? <span class="brief-rest">{details}</span> : null}
+          </h2>
+          {longBrief ? (
+            <button
+              type="button"
+              class="brief-toggle"
+              aria-expanded={briefExpanded}
+              aria-controls="run-goal-heading"
+              onClick={() => setBriefExpanded((value) => !value)}
+            >
+              {briefExpanded ? "Show less of the brief" : "Show the full brief"}
+            </button>
+          ) : null}
+        </div>
+        <div class="run-primary-actions">
+          <StatusPill tone={status.tone} class="state-chip">
+            {status.label}
+          </StatusPill>
+          {!run.completedAt ? (
+            <button type="button" class="btn" onClick={onCancel} disabled={cancelling}>
+              {Icon.stop({ size: 14 })} {cancelling ? "Cancelling…" : "Cancel"}
+            </button>
+          ) : (
+            run.planning ? <button type="button" class="btn btn-primary" onClick={onContinue}>
+              <CornerDownRight size={16}/> Continue in project
+            </button> : <button type="button" class="btn" onClick={onExport}>{Icon.download({ size: 15 })} Export run</button>
+          )}
+        </div>
+      </div>
+      {run.planning ? null : (
+        <div class="run-snapshot" aria-label="Collaboration snapshot">
+          <div>
+            <span>Codex</span>
+            <strong>{humanize(run.workers.codex.state)}</strong>
+          </div>
+          <div>
+            <span>Claude</span>
+            <strong>{humanize(run.workers.claude.state)}</strong>
+          </div>
+          <div>
+            <span>Action queue</span>
+            <strong>{run.actions.length ? `${run.actions.length} waiting` : "Clear"}</strong>
+          </div>
+          <div>
+            <span>Shared outcome</span>
+            <strong>
+              {run.candidate ? "Candidate available" : run.completedAt ? "Completed" : "In progress"}
+            </strong>
+          </div>
+        </div>
+      )}
+      {run.planning ? null : providerSummary}
+      {exportOutcome && exportOutcome.runId === run.runId ? (
+        <p class="export-note">
+          {Icon.check({ size: 14 })}
+          <span>
+            Exported document (when available), events, and review history with checksums to{" "}
+            <code>{exportOutcome.destination}</code>
+          </span>
+        </p>
+      ) : null}
+      <details class="run-details">
+        <summary>
+          <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
+          <span>Run details</span>
+          <small>{run.planning ? `${run.council ? "Council" : reviewNames[profile]} · ${calls} of ${limit} calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? defaults.maxDurationMinutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
+        </summary>
+        <div class="run-details-body">
+          {run.planning ? <>{!run.council && providerSummary}
+            <p class="project-info"><Folder size={15}/>{run.goal?.workspace}</p>
+            <button type="button" class="btn btn-sm" onClick={onExport}>{Icon.download()} Export run</button>
+          </> : null}
+          <div class="run-meta">
+            {run.planning ? null : <span
+              class={
+                run.overhead == null
+                  ? "chip chip-muted"
+                  : run.overhead.passed
+                    ? "chip chip-ok"
+                    : run.overhead.provisional
+                      ? "chip chip-warn chip-dashed"
+                      : "chip chip-bad"
+              }
+              title={
+                run.overhead
+                  ? `${run.overhead.gateVersion ?? "overhead gate"}: ${
+                      run.overhead.workerBurstCount ?? 0
+                    } worker bursts; coordination tokens ${
+                      run.overhead.coordinationTokenUpper ?? 0
+                    }; mixed coordinator bytes ${
+                      run.overhead.mixedCoordinatorBytes ?? 0
+                    } of ${run.overhead.absoluteAllowanceBytes ?? 0} allowed`
+                  : undefined
+              }
+            >
+              Worker-loop overhead:{" "}
+              {run.overhead?.ratio != null
+                ? `${run.overhead.ratio.toFixed(4)}×`
+                : run.overhead
+                  ? "no positive useful-work bound yet"
+                  : "no usage yet"}
+              {run.overhead
+                ? run.overhead.passed
+                  ? run.overhead.passedBy === "absolute"
+                    ? " · within the small-run byte allowance"
+                    : " · within 1.05×"
+                  : run.overhead.provisional
+                    ? " · provisional — may still recover"
+                    : " · gate failed"
+                : ""}
+            </span>}
+            <span class="chip chip-muted">
+              Sandbox:{" "}
+              {run.goal?.authority.permissionPreset === "read_only"
+                ? "read-only"
+                : run.goal?.authority.permissionPreset === "auto"
+                  ? "auto workspace-write"
+                  : "workspace-write"}
+            </span>
+            <span class="chip chip-muted">Resources: {run.goal?.resourceMode ?? "automatic"}</span>
+            {run.goal?.stopConditions?.maxDurationMinutes ? (
+              <span class="chip chip-muted">Stop: {run.goal.stopConditions.maxDurationMinutes} min</span>
+            ) : null}
+            {run.goal?.workspace ? (
+              <span class="chip chip-muted chip-path" title={run.goal.workspace}>
+                {Icon.folder({ size: 12 })} {run.goal.workspace}
+              </span>
+            ) : null}
+          </div>
+          {run.overheadNotice ? (
+            <p class="overhead-notice">
+              Worker-loop overhead gate breached at a stable boundary ({humanize(run.overheadNotice.boundary)}
+              ):{" "}
+              {run.overheadNotice.ratio != null
+                ? `${run.overheadNotice.ratio.toFixed(4)}× of the 1.05× ceiling`
+                : "no positive useful-work lower bound"}
+              , {run.overheadNotice.mixedCoordinatorBytes} coordinator bytes of{" "}
+              {run.overheadNotice.absoluteAllowanceBytes} allowed across {run.overheadNotice.workerBurstCount}{" "}
+              worker bursts. This notice is informational and required no action; the run was never
+              interrupted by it.
+            </p>
+          ) : null}
+          {run.goal?.attachments?.length ? (
+            <details class="run-attachments diag">
+              <summary>Attachments ({run.goal.attachments.length} immutable references)</summary>
+              <ul>
+                {run.goal.attachments.map((attachment) => (
+                  <li key={`${attachment.path}:${attachment.sha256}`}>
+                    <code>{attachment.path}</code> · {attachment.size} bytes · {attachment.mediaType} ·{" "}
+                    <code>{attachment.sha256}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
+      </details>
+    </section>
+  );
+}
