@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         main = MainWindow()
+        setZoom(Settings.load(locations.support).zoom ?? 1)
         main.renewSession = { [weak self] done in self?.renew(done) }
         main.startSignIn = { [weak self] id in self?.beginSignIn(id) }
         NSApp.mainMenu = makeMenu()
@@ -334,6 +335,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.show()
     }
 
+    @objc private func exportCurrent() {
+        main.show()
+        main.dispatch("export")
+    }
+
+    @objc private func showGuide() {
+        main.show()
+        main.dispatch("guide")
+    }
+
+    // MARK: Zoom
+
+    private func setZoom(_ value: Double) {
+        main.webView.pageZoom = CGFloat(min(1.6, max(0.8, (value * 10).rounded() / 10)))
+    }
+
+    /// Applies a size the person chose and keeps it for the next launch.
+    private func chooseZoom(_ value: Double) {
+        setZoom(value)
+        var settings = Settings.load(locations.support)
+        settings.zoom = Double(main.webView.pageZoom)
+        // A size that cannot be saved still applies until Quorum quits.
+        try? settings.save(locations.support)
+    }
+
+    @objc private func zoomIn() { chooseZoom(Double(main.webView.pageZoom) + 0.1) }
+    @objc private func zoomOut() { chooseZoom(Double(main.webView.pageZoom) - 0.1) }
+    @objc private func actualSize() { chooseZoom(1) }
+
     @objc private func chooseHistory() {
         main.show()
         history.pick(in: main.window)
@@ -367,12 +397,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeMenu() -> NSMenu {
         let bar = NSMenu()
-        func submenu(_ title: String, _ items: [NSMenuItem]) {
+        @discardableResult
+        func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
             let item = NSMenuItem()
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
             item.submenu = menu
             bar.addItem(item)
+            return menu
         }
         func item(_ title: String, _ action: Selector?, _ key: String = "",
                   _ target: AnyObject? = nil, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
@@ -397,11 +429,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .separator(),
             item("Hide Quorum", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", nil, [.command, .option]),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
             item("Quit Quorum", #selector(NSApplication.terminate(_:)), "q"),
         ])
         submenu("File", [
-            item("New Brief", #selector(newBrief), "n", self),
+            item("New Collaboration", #selector(newBrief), "n", self),
+            item("Export Markdown", #selector(exportCurrent), "e", self),
             .separator(),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
         ])
@@ -416,9 +450,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .separator(),
             item("Search History", #selector(search), "f", self),
         ])
+        // Command-= zooms in too, so Shift is not needed.
+        let zoomInUnshifted = item("Zoom In", #selector(zoomIn), "=", self)
+        zoomInUnshifted.isHidden = true
+        zoomInUnshifted.allowsKeyEquivalentWhenHidden = true
+        submenu("View", [
+            item("Actual Size", #selector(actualSize), "0", self),
+            item("Zoom In", #selector(zoomIn), "+", self),
+            zoomInUnshifted,
+            item("Zoom Out", #selector(zoomOut), "-", self),
+            .separator(),
+            item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", nil, [.command, .control]),
+        ])
         submenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
-            item("Show Quorum", #selector(showWindow), "0", self),
+            item("Zoom", #selector(NSWindow.performZoom(_:))),
+            .separator(),
+            item("Show Quorum", #selector(showWindow), "1", self),
+        ])
+        NSApp.helpMenu = submenu("Help", [
+            item("How Quorum Works", #selector(showGuide), "?", self),
         ])
         return bar
     }

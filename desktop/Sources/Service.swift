@@ -50,6 +50,8 @@ struct Settings: Codable {
     var historyPath: String?
     /// Set when the person chose not to open Duet's history.
     var startedEmpty: Bool?
+    /// The page size chosen from the View menu.
+    var zoom: Double?
 
     private static func file(_ support: URL) -> URL { support.appendingPathComponent("settings.json") }
 
