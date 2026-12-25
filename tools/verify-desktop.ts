@@ -164,6 +164,15 @@ check("M2 the window stays on the app's own origin and refuses popups", async ()
     );
     assert.equal(await app.eval(`return document.cookie`), "");
     assert.equal(await app.eval(`return document.querySelector('h1').textContent`), "Quorum");
+    // A link in an answer is offered to the browser, both kinds, and only after asking.
+    for (const target of ["_blank", "_self"]) {
+      await app.eval(`const a = Object.assign(document.createElement('a'), {href:'https://example.com/page', target:'${target}', textContent:'link'});
+        document.body.append(a); a.click(); a.remove(); return true`);
+      await until(async () => (await sheetText(app)).includes("Open this link in your browser?"), `the ${target} link question`, 5_000);
+      await app.send("press", { button: "Cancel" });
+      await until(async () => !(await sheetText(app)).includes("example.com"), "the question to close", 5_000);
+      assert.equal(await app.eval(`return location.origin`), url);
+    }
   } finally {
     await app.quit();
     box.remove();

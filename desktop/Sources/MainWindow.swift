@@ -86,9 +86,12 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         if origin == nil && url.absoluteString == "about:blank" { return decisionHandler(.allow) }
-        if matchesOrigin(url) && action.targetFrame?.isMainFrame == true { return decisionHandler(.allow) }
+        // A new-window link to the app's own origin continues to the popup rule below.
+        let inWindow = action.targetFrame?.isMainFrame == true || action.targetFrame == nil
+        if matchesOrigin(url) && inWindow { return decisionHandler(.allow) }
         decisionHandler(.cancel)
-        if action.navigationType == .linkActivated && action.targetFrame != nil { offerExternal(url) }
+        // Cancelling here also stops the popup rule, so new-window links are offered here.
+        if action.navigationType == .linkActivated { offerExternal(url) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
