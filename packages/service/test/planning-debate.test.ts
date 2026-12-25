@@ -8,7 +8,7 @@ import { Coordinator } from '../src/coordinator.ts';
 import { PlanningRunner, type PlanningCall } from '../src/planning-runner.ts';
 import { fixturePort } from './planning-fixture.ts';
 
-it('rejects closing a new debate before a complete pair or recording the second reply first', () => {
+it('rejects closing a debate before a complete pair, or a round that starts before both finish the last', () => {
   const root = mkdtempSync(join(tmpdir(), 'debate-order-'));
   const store = new EventStore(join(root, 'test.sqlite'));
   onTestFinished(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -19,12 +19,26 @@ it('rejects closing a new debate before a complete pair or recording the second 
     store.append({ runId, actor, type: 'opening_committed', idempotencyKey: actor, payload: { packetId: actor } });
   }
   store.append({ runId, actor: 'coordinator', type: 'barrier_released', idempotencyKey: 'release', payload: {} });
-  expect(() => store.append({ runId, actor: 'coordinator', type: 'debate_finished',
-    idempotencyKey: 'premature', payload: { reason: 'Both approved.' },
-  })).toThrow('DEBATE_SEQUENCE_INVALID');
-  expect(() => store.append({ runId, actor: 'claude', type: 'planning_step', idempotencyKey: 'out-of-order',
-    payload: { step: { key: '0|cross:claude', role: 'claude', phase: 'cross_review' } },
-  })).toThrow('DEBATE_SEQUENCE_INVALID');
+  let n = 0;
+  const finish = () => store.append({ runId, actor: 'coordinator', type: 'debate_finished',
+    idempotencyKey: `finish-${n++}`, payload: { reason: 'Both approved.' } });
+  const reply = (role: 'codex' | 'claude', round = 1) => store.append({ runId, actor: role, type: 'planning_step',
+    idempotencyKey: `reply-${n++}`, payload: { step: { key: `0|cross:${role}${round > 1 ? ':' + round : ''}`, role, phase: 'cross_review' } } });
+  const refused = 'DEBATE_SEQUENCE_INVALID';
+  expect(finish).toThrow(refused);
+  // The two replies of a round are independent, and calls that overlap can end
+  // in either order. What must hold is that a round is complete before the next.
+  reply('claude');
+  expect(finish).toThrow(refused);
+  expect(() => reply('claude', 2)).toThrow(refused);
+  expect(() => reply('codex', 2)).toThrow(refused);
+  reply('codex');
+  expect(() => reply('codex')).toThrow(refused);
+  expect(() => reply('codex', 3)).toThrow(refused);
+  reply('codex', 2);
+  expect(() => reply('codex', 3)).toThrow(refused);
+  finish();
+  expect(() => reply('claude', 2)).toThrow(refused);
 });
 
 // Run the real stage loop and store, with deterministic replies and no live ports.

@@ -29,6 +29,10 @@ const alive = (pid: number) => {
 };
 const fixture = fileURLToPath(new URL("./crash-server.ts", import.meta.url));
 
+// The first call of each pair. The second is dispatched in the same tick.
+const FIRST_OF_PAIR = [1, 3, 6];
+const SECOND_OF_PAIR = [2, 4, 7];
+
 describe("a crash at any provider handoff", () => {
   const handoffs = Array.from({ length: 7 }, (_, i) => i + 1).flatMap((at) => [[at, "before"], [at, "after"]] as const);
 
@@ -39,7 +43,9 @@ describe("a crash at any provider handoff", () => {
     expect(signal).toBe("SIGKILL");
     const log = join(directory, "calls.jsonl");
     const sent = lines(log).length;
-    expect(sent).toBe(point === "before" ? at - 1 : at);
+    // By the time the first of a pair replies, the other is in flight as well.
+    const bothSent = point === "after" && FIRST_OF_PAIR.includes(at);
+    expect(sent).toBe(point === "before" ? at - 1 : bothSent ? at + 1 : at);
 
     const app = createCollabServer({
       stateFile: join(directory, "collab.sqlite"),
@@ -54,15 +60,17 @@ describe("a crash at any provider handoff", () => {
     const [id] = app.store.listRunIds() as [string];
     const [card] = app.store.projection(id).actions;
     expect(card).toMatchObject({ title: "Resume saved planning work", actions: ["Retry collaboration", "Cancel"] });
-    // The interrupted attempt stays counted against the allowance.
+    // Interrupted attempts stay counted against the allowance.
     const counted = () => Object.values(app.store.projection(id).budgets.provider).reduce((n, b) => n + b.consumed, 0);
-    expect(counted()).toBe(at);
+    expect(counted()).toBe(bothSent ? at + 1 : at);
 
     await app.coordinator.decideAction(id, card!.id, "Retry collaboration");
     await expect.poll(() => app.store.projection(id).completedAt, { timeout: 10_000 }).toBeTruthy();
     const keys = lines(log).map((call) => call.role + " " + call.key);
-    // Only the interrupted stage can appear twice, and only if it had left.
-    expect(keys.length - new Set(keys).size).toBe(point === "after" ? 1 : 0);
+    // Only calls that had left without a saved reply appear twice: both of a pair
+    // if neither reply was saved, and the first if the crash came with the second.
+    const lost = bothSent ? 2 : point === "after" || SECOND_OF_PAIR.includes(at) ? 1 : 0;
+    expect(keys.length - new Set(keys).size).toBe(lost);
     expect(new Set(keys).size).toBe(7);
   }, 30_000);
 });

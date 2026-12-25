@@ -28,10 +28,12 @@ export function assertDisposable(stateDir: string) {
 }
 
 export interface SimulationOptions {
-  /** One line per provider dispatch, so tests can prove nothing was repeated. */
+  /**
+   * One line per provider dispatch, so tests can prove nothing was repeated.
+   * `during` lists the calls already running then, which proves an overlap.
+   */
   log: string;
   delayMs: number;
-
 }
 
 const usage = { input: 100, cachedInput: 0, output: 50, reasoning: 0 };
@@ -80,6 +82,7 @@ function pause(ms: number, signal?: AbortSignal) {
 }
 
 export function simulatedPort(options: SimulationOptions): PlanningPort {
+  const running = new Set<string>();
   return {
     async preflight() {
       const result = (provider: ProviderRole) => ({
@@ -99,12 +102,14 @@ export function simulatedPort(options: SimulationOptions): PlanningPort {
       return { codex: result("codex"), claude: result("claude") };
     },
     async call(input: PlanningCall) {
-      record(options, { runId: input.runId, role: input.role, key: input.key });
+      record(options, { runId: input.runId, role: input.role, key: input.key, during: [...running] });
+      running.add(input.key);
       // Present only when a packaged check has loaded one.
       const helper = (globalThis as { standInProvider?: () => { kill(signal: string): void } }).standInProvider?.();
       try {
         await pause(options.delayMs, input.signal);
       } finally {
+        running.delete(input.key);
         helper?.kill("SIGKILL");
       }
       const task = JSON.parse(input.prompt.slice(input.prompt.lastIndexOf("\n\n") + 2));
