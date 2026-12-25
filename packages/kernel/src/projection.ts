@@ -79,7 +79,12 @@ function resetReview(planning: PlanningProjection): void {
 }
 
 export function applyEvent(current: RunProjection, event: StoredEvent): RunProjection {
-  const next = structuredClone(current);
+  return advance(structuredClone(current), event);
+}
+
+// Changes `next` in place and keeps parts of the payload in it, so the caller
+// must own both.
+function advance(next: RunProjection, event: StoredEvent): RunProjection {
   next.seq = event.seq;
   const payload = event.payload as Record<string, any>;
 
@@ -400,5 +405,18 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
 }
 
 export function replay(runId: string, events: StoredEvent[]): RunProjection {
-  return events.reduce(applyEvent, initialProjection(runId));
+  // Copy each payload once. Copying the whole projection for every event made
+  // replay grow with the square of a review's length.
+  return events.reduce(
+    (state, event) => advance(state, { ...event, payload: structuredClone(event.payload) }),
+    initialProjection(runId),
+  );
+}
+
+/**
+ * `replay` without the copies, for events read from the database only to be
+ * replayed. `from` is the saved projection of everything before them.
+ */
+export function replayOwned(runId: string, events: StoredEvent[], from = initialProjection(runId)): RunProjection {
+  return events.reduce(advance, from);
 }
