@@ -324,7 +324,8 @@ export function App() {
           maxDurationMinutes:
             Number.isFinite(maxDurationMinutes) && maxDurationMinutes > 0 ? maxDurationMinutes : null,
         },
-        resourceMode: legacyDemo ? form.get("resourceMode") : "serialized",
+        // "serialized" would make Codex and Claude take turns even with memory to spare.
+        resourceMode: legacyDemo ? form.get("resourceMode") : "automatic",
         ...(form.get("advisorEnabled") === "true"
           ? {
               advisor: {
