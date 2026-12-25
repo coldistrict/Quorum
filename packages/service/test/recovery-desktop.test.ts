@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bootId, ProcessLedger, runningProcesses } from "../src/processes.ts";
+import { bootId, ProcessLedger, runningProcesses, runningProcessesSoon } from "../src/processes.ts";
 import { createCollabServer } from "../src/server.ts";
 import { simulatedPort } from "../src/simulate.ts";
 
@@ -165,4 +165,66 @@ describe("provider processes left behind", () => {
     await new ProcessLedger(file).stopSurvivors(100);
     expect(alive(child.pid!)).toBe(true);
   });
+
+  it("does not hold up the service to look for new helpers", async () => {
+    const file = join(folder(), "ledger.json");
+    let blocking = 0;
+    const ledger = new ProcessLedger(file, (only) => (only || blocking++, runningProcesses(only)), runningProcessesSoon);
+    ledger.watch();
+    cleanups.push(() => ledger.close());
+    // Its own child starts late, so only a repeated scan can find it.
+    const code = `setTimeout(()=>require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}),1500);
+      setInterval(()=>{},1000)`;
+    const child = spawn(process.execPath, ["-e", code], { stdio: "ignore", detached: true });
+    cleanups.push(() => void process.kill(-child.pid!, "SIGKILL"));
+    await vi.waitFor(() => expect(ledger.entries).toHaveLength(2), { timeout: 8_000 });
+    expect(blocking).toBe(0);
+  }, 20_000);
+
+  it("finds what a helper left running when it ended", async () => {
+    const ledger = new ProcessLedger(join(folder(), "ledger.json"));
+    ledger.watch();
+    cleanups.push(() => ledger.close());
+    // Gone in a moment, well before the first repeated scan.
+    const code = `require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}).unref();
+      setTimeout(()=>process.exit(),150)`;
+    const child = spawn(process.execPath, ["-e", code], { stdio: "ignore", detached: true });
+    cleanups.push(() => {
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ }
+    });
+    await new Promise((done) => child.once("exit", done));
+    await vi.waitFor(() => expect(ledger.entries.map((p) => p.pid)).not.toContain(child.pid), { timeout: 3_000 });
+    expect(ledger.entries).toHaveLength(1);
+    const report = await ledger.stopSurvivors(200);
+    expect(report.stopped).toHaveLength(1);
+  }, 20_000);
+
+  it("does not forget a helper that started while the list was being made", async () => {
+    const file = join(folder(), "ledger.json");
+    const lists: Array<() => void> = [];
+    // Each list is taken at once but arrives only when the test lets it.
+    const late = async () => {
+      const taken = runningProcesses();
+      await new Promise<void>((done) => lists.push(done));
+      return taken;
+    };
+    const ledger = new ProcessLedger(file, runningProcesses, late);
+    ledger.watch();
+    cleanups.push(() => ledger.close());
+    const first = helper();
+    await vi.waitFor(() => expect(lists).toHaveLength(1), { timeout: 3_000 });
+    const second = helper();
+    await vi.waitFor(() => expect(ledger.entries.map((p) => p.pid)).toContain(second.pid));
+    lists[0]!();
+    await new Promise((settle) => setTimeout(settle, 50));
+    expect(ledger.entries.map((p) => p.pid)).toEqual(expect.arrayContaining([first.pid, second.pid]));
+
+    // Nor does a list from before a stop bring back what was stopped.
+    await vi.waitFor(() => expect(lists).toHaveLength(2), { timeout: 3_000 });
+    const report = await ledger.stopSurvivors(100);
+    expect(report.remaining).toEqual([]);
+    lists[1]!();
+    await new Promise((settle) => setTimeout(settle, 50));
+    expect(ledger.entries).toEqual([]);
+  }, 20_000);
 });
