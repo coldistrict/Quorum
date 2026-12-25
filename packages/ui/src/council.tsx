@@ -1,3 +1,4 @@
+import { appName } from "./desktop.ts";
 import { useEffect, useState } from "preact/hooks";
 import {
   councilStatus,
@@ -82,7 +83,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
   return (
     <section class="gemini-history" aria-label="Gemini history">
       <h4>Antigravity · {projectName(run)}</h4>
-      <small>Saved in this Duet project. Each review runs in a fresh Gemini session.</small>
+      <small>Saved in this {appName} project. Each review runs in a fresh Gemini session.</small>
       {sessions.map((attempt) => {
         const phase = attempt.stage === "critique" ? "critique" : "final";
         const packet = c.packets[phase]!;
@@ -595,8 +596,8 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
                 <p>
                   {c.stage === "critique"
                     ? "The review paused before the critique was sent. Resuming sends the approved brief and answer to Gemini."
-                    : "Resuming continues the saved review. If both reviewers agree, Duet sends their approved answer and public response to Gemini automatically."}{" "}
-                  Duet may repeat the connection test without project data. Subscription allowance only.
+                    : `Resuming continues the saved review. If both reviewers agree, ${appName} sends their approved answer and public response to Gemini automatically.`}{" "}
+                  {appName} may repeat the connection test without project data. Subscription allowance only.
                 </p>
               ) : (
                 <p>

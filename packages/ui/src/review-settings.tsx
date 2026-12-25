@@ -1,3 +1,4 @@
+import { appName } from "./desktop.ts";
 import { useState } from "preact/hooks";
 import { SlidersHorizontal } from "lucide-preact";
 import {
@@ -87,7 +88,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
               independently and send their agreed response back for one final check.
               <br />
               Starting shares the brief, constraints, conditions, clarifications and agreed text with Google.
-              The text may quote files. Duet leaves out attachments and the private debate.
+              The text may quote files. {appName} leaves out attachments and the private debate.
               {" "}Subscription only · up to 9 extra calls and 60 minutes of work, plus one connection test if needed.
             </> : "Codex and Claude will finish the review without sending anything to Gemini."}
           </small>
@@ -112,7 +113,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
             {/* A relative path belongs only to the folder where it was selected. */}
             <textarea key={projectKey} name="attachmentPaths" rows={3} placeholder="requirements.md" />
             <small>
-              One file can use the full {PLANNING_FILE_BUDGET_BYTES / 1000} KB shared limit. Duet saves redacted snapshots in the order listed
+              One file can use the full {PLANNING_FILE_BUDGET_BYTES / 1000} KB shared limit. {appName} saves redacted snapshots in the order listed
               and skips binary files and files that do not fit. Changing folders clears this list.
             </small>
           </label>

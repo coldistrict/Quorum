@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stopping = false
     private var renewals: [Int: (String?) -> Void] = [:]
     private var renewalID = 0
+    private let signIn = SignIn()
     #if AUTOMATION
     private var automation: Automation?
     #endif
@@ -21,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         main = MainWindow()
         main.renewSession = { [weak self] done in self?.renew(done) }
+        main.startSignIn = { [weak self] id in self?.beginSignIn(id) }
         NSApp.mainMenu = makeMenu()
         main.showStatus("Opening Quorum…", "Your history will appear in a moment.")
         main.show()
@@ -68,6 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let delay = ProcessInfo.processInfo.environment["QUORUM_SIMULATE_DELAY_MS"].flatMap(Int.init) {
             config["delayMs"] = delay
         }
+        #if AUTOMATION
+        if let lifetime = ProcessInfo.processInfo.environment["QUORUM_SESSION_MS"].flatMap(Int.init) {
+            config["sessionLifetimeMs"] = lifetime
+        }
+        #endif
         service.send(config)
     }
 
@@ -106,6 +113,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         after(5) { [weak self] in
             self?.renewals.removeValue(forKey: id)?(nil)
         }
+    }
+
+    private func beginSignIn(_ id: String) {
+        guard let provider = SignIn.provider(id, resources: Bundle.main.resourceURL!, support: locations.support)
+        else { return }
+        main.show()
+        signIn.begin(provider, in: main.window)
+    }
+
+    @objc private func signInFromMenu(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { beginSignIn(id) }
     }
 
     private func pickFolder(_ id: Int) {
@@ -151,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Application
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        signIn.cancel()
         guard let service, !service.exited else { return .terminateNow }
         stopping = true
         service.send(["type": "stop"])
@@ -181,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "active": active,
         ]
     }
+    func automationSignIn(_ id: String) { beginSignIn(id) }
     func automationReopen() { _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) }
     #endif
 
@@ -242,9 +262,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = target
             return item
         }
+        func signInItem(_ name: String, _ id: String) -> NSMenuItem {
+            let entry = item("Sign In to \(name)…", #selector(signInFromMenu(_:)), "", self)
+            entry.representedObject = id
+            return entry
+        }
         submenu("Quorum", [
             item("About Quorum", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
+            signInItem("Codex", "codex"),
+            signInItem("Claude", "claude"),
+            signInItem("Gemini", "gemini"),
             item("Choose Gemini Runtime…", #selector(chooseGeminiRuntime), "", self),
             .separator(),
             item("Hide Quorum", #selector(NSApplication.hide(_:)), "h"),

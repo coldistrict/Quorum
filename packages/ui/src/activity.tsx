@@ -1,3 +1,4 @@
+import { appName } from "./desktop.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
 import { getPlanningLimits, type PlanningCallIdentity, type PlanningProjection, type ProviderRole, type RunProjection } from "@collab/contracts";
@@ -37,7 +38,7 @@ export function callHistory(steps: Step[], attempts: PlanningProjection["attempt
       pending = {
         step: { ...step, output: { title, body: received
           ? "See the questions and diagnostics for this call."
-          : "Duet has no saved response for this attempt. Usage may be incomplete." } },
+          : `${appName} has no saved response for this attempt. Usage may be incomplete.` } },
         identity,
         time: step.durationMs,
       };
@@ -55,7 +56,7 @@ export function callHistory(steps: Step[], attempts: PlanningProjection["attempt
         step.phase === "output_rejected"
           ? {
               ...step,
-              output: { title: "Response rejected", body: reason + (correction ? " Duet started a correction." : "") },
+              output: { title: "Response rejected", body: reason + (correction ? ` ${appName} started a correction.` : "") },
             }
           : step;
       if (pending && pending.step.role === step.role && pending.step.attemptId === step.attemptId) pending.step = entry;

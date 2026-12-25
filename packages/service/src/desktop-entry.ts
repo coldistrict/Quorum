@@ -18,6 +18,8 @@ export interface DesktopConfig {
   /** Simulated providers for verification. Never allowed on real history. */
   simulate?: boolean;
   delayMs?: number;
+  /** Shortened only by simulated verification of session renewal. */
+  sessionLifetimeMs?: number;
 }
 
 // Libraries may print. Keep stdout for the protocol alone.
@@ -44,6 +46,7 @@ async function start(config: DesktopConfig) {
     stateFile: join(stateDir, "collab.sqlite"),
     uiDirectory: resolve(here, "../../ui/dist"),
     desktop: true,
+    ...(config.simulate && config.sessionLifetimeMs ? { sessionLifetimeMs: config.sessionLifetimeMs } : {}),
     ...(simulation
       ? { critic: simulation.critic, planning: { codexBinary: "/simulated", portFactory: simulation.factory } }
       : config.antigravity

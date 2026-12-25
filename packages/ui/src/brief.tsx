@@ -1,3 +1,4 @@
+import { appName } from "./desktop.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   ArrowRight,
@@ -276,8 +277,8 @@ export function Guide() {
       <button
         type="button"
         class="guide-link"
-        aria-label="How Duet works"
-        title="How Duet works"
+        aria-label={`How ${appName} works`}
+        title={`How ${appName} works`}
         onClick={() => dialog.current?.showModal()}
       >
         <CircleHelp size={16} />
@@ -293,7 +294,7 @@ export function Guide() {
       >
         <div class="dialog-panel">
           <div class="dialog-head">
-            <h2 id="guide-title">How Duet works</h2>
+            <h2 id="guide-title">How {appName} works</h2>
             <button
               type="button"
               class="btn btn-icon"
@@ -309,7 +310,7 @@ export function Guide() {
             </h3>
             <p>
               Automatic creates a project or reuses one for an identical brief. Choosing a folder shares its
-              top-level names, README and any text files you select with both providers. Duet leaves your
+              top-level names, README and any text files you select with both providers. {appName} leaves your
               files unchanged.
             </p>
           </section>
@@ -346,7 +347,7 @@ export function Guide() {
               <MessageSquarePlus size={17} /> Pick up where you left off
             </h3>
             <p>
-              <strong>Continue in project</strong> lets you include the previous answer with a new brief. Duet
+              <strong>Continue in project</strong> lets you include the previous answer with a new brief. {appName}
               archives individual Codex stages by default. Open a saved call in Codex or Claude Desktop from{" "}
               <strong>Call history</strong>.
             </p>

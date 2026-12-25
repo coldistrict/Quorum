@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, constants, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, constants, existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { launch, page, productRoot, sandbox, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
@@ -130,6 +130,103 @@ check("M1 mismatched runtimes block new reviews and keep history readable", asyn
       await app.quit();
     }
   } finally {
+    box.remove();
+  }
+});
+
+check("M2 the window stays on the app's own origin and refuses popups", async () => {
+  const box = sandbox();
+  const app = launch(box);
+  try {
+    await app.waitFor(page.ready, "the composer");
+    const { url } = await app.state();
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    // The one-time credential is gone from the address.
+    assert.equal(await app.eval(`return location.hash`), "");
+    assert.equal(await app.eval(`return window.open('http://example.com') === null`), true);
+    const port = Number(new URL(url).port);
+    for (const target of ["http://example.com/", `http://localhost:${port}/`, "data:text/html,left"]) {
+      await app.eval(`location.assign(${JSON.stringify(target)}); return true`).catch(() => {});
+      await new Promise((done) => setTimeout(done, 500));
+      assert.equal(await app.eval(`return location.origin`), url, target);
+    }
+    assert.equal(
+      await app.eval(`try { await fetch('http://example.com/'); return 'sent' } catch { return 'refused' }`),
+      "refused"
+    );
+    assert.equal(await app.eval(`return document.cookie`), "");
+    assert.equal(await app.eval(`return document.querySelector('h1').textContent`), "Quorum");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M2 an expired session is replaced and the refused Start is not replayed", async () => {
+  const box = sandbox();
+  const app = launch(box, { QUORUM_SESSION_MS: "8000" });
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(page.typeGoal("Sent after expiry"));
+    await new Promise((done) => setTimeout(done, 8500));
+    await app.eval(page.submit);
+    await app.waitFor(`return document.body.innerText.includes('It has been renewed')`, "the renewal notice");
+    await new Promise((done) => setTimeout(done, 700));
+    assert.equal(box.dispatches().length, 0);
+    assert.equal(await app.eval(`return document.querySelector('textarea[name="goal"]').value`), "Sent after expiry");
+    assert.equal((await app.eval<any[]>(page.runs)).length, 0);
+    // The person resends, once, with the new session.
+    await app.eval(page.submit);
+    await finished(app, "Sent after expiry");
+    assert.equal((await app.eval<any[]>(page.runs)).length, 1);
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M2 sign-in runs outside the page, after consent, and can be cancelled", async () => {
+  const box = sandbox();
+  const record = join(box.root, "login.env");
+  const program = join(box.root, "provider");
+  writeFileSync(program, `#!/bin/sh\necho "$@" >> ${record}\nenv >> ${record}\nif [ -f ${record}.slow ]; then exec /bin/sleep 30; fi\n`);
+  chmodSync(program, 0o755);
+  const app = launch(box, { QUORUM_LOGIN_PROGRAM: program, ANTHROPIC_API_KEY: "test-key-not-real", OPENAI_API_KEY: "test-key-not-real" });
+  const sheet = () => app.send<{ open: boolean; text: string[]; buttons: string[] }>("sheet");
+  const until = async (wanted: string) => {
+    for (let i = 0; i < 100; i++) {
+      const now = await sheet();
+      if (now.text.some((line) => line.includes(wanted))) return now;
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    throw new Error("No dialog saying " + wanted);
+  };
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.send("signin", { provider: "claude" });
+    const consent = await until("Sign in to Claude?");
+    assert.ok(consent.buttons.includes("Cancel"));
+    assert.ok(!existsSync(record), "ran before consent");
+    assert.equal(await app.send("press", { button: "Continue" }), true);
+    await until("reports it is signed in");
+    const written = readFileSync(record, "utf8");
+    assert.match(written, /^auth login --claudeai$/m);
+    assert.ok(!written.includes("test-key-not-real"), "an API key reached the sign-in");
+    await app.send("press", { button: "OK" });
+
+    writeFileSync(record + ".slow", "");
+    await new Promise((done) => setTimeout(done, 500));
+    await app.send("signin", { provider: "codex" });
+    await until("Sign in to Codex?");
+    await app.send("press", { button: "Continue" });
+    await until("in your browser");
+    await app.send("press", { button: "Cancel Sign-In" });
+    for (let i = 0; i < 50 && (await sheet()).open; i++) await new Promise((done) => setTimeout(done, 100));
+    assert.equal((await sheet()).open, false);
+    await new Promise((done) => setTimeout(done, 300));
+    assert.throws(() => execFileSync("/usr/bin/pgrep", ["-f", "/bin/sleep 30"]), "the cancelled sign-in kept running");
+  } finally {
+    await app.quit();
     box.remove();
   }
 });

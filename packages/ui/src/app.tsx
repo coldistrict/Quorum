@@ -4,6 +4,7 @@ import { DuetMark, ProjectHistory, projectName } from "./projects.tsx";
 import { BriefHeader, Examples, ModelFields, Destination, Guide, HowItWorks } from "./brief.tsx";
 import { ActivityRail } from "./activity.tsx";
 import { bootstrap, readWithSession, waitForStream, withSessionLock } from "./session.ts";
+import { appName, desktop, renewDesktopSession, sessionEnded, signIn } from "./desktop.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -102,8 +103,12 @@ function mergeRun(runs: RunProjection[], incoming: RunProjection): RunProjection
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
-  SESSION_MISSING: "Reopen Duet to restore your browser session, then try again.",
-  SESSION_INVALID_OR_EXPIRED: "Your session has expired. Reopen Duet to sign in again.",
+  SESSION_MISSING: desktop
+    ? "Your session ended before this was sent. It has been renewed. Check history, then try again."
+    : "Reopen Duet to restore your browser session, then try again.",
+  SESSION_INVALID_OR_EXPIRED: desktop
+    ? "Your session expired before this was sent. It has been renewed. Check history, then try again."
+    : "Your session has expired. Reopen Duet to sign in again.",
   CSRF_REJECTED: "The browser session changed in another tab. Try again.",
   INVALID_PLANNING_PROFILE: "Choose Quick, Standard or Deep review.",
   INVALID_WORK_BUDGET: `Choose whole numbers up to ${PLANNING_PROFILES.deep.perProvider} calls each and ${PLANNING_PROFILES.deep.maxCalls} combined.`,
@@ -375,6 +380,11 @@ function ActionDrawer({
             </label>
           ) : null}
           <div class="button-row">
+            {desktop && action.kind === "preflight" && action.agent ? (
+              <button type="button" class="btn" onClick={() => signIn(action.agent!)}>
+                Sign in to {PROVIDER_NAME[action.agent]}
+              </button>
+            ) : null}
             {action.actions.map((label, index) => {
               const guardedCancel = label === "Cancel" && action.kind === "uncertain_effect";
               const armed = guardedCancel && armedCancel === action.id;
@@ -662,7 +672,7 @@ function Composer(props: ComposerProps) {
           {Icon.lock({ size: 13 })}
           {legacyDemo
             ? "Both providers must prove a subscription billing route before any model turn starts."
-            : "Read-only sources. Duet checks each subscription before use."}
+            : `Read-only sources. ${appName} checks each subscription before use.`}
         </small>
         <div class="composer-submit">
           <button class="btn btn-primary btn-lg" type="submit" disabled={!csrf || submitting || workspacePickerOpen}>
@@ -700,7 +710,7 @@ function ComposerDialog({ open, onClose, onClosed, children }: { open: boolean; 
       <div class="dialog-panel">
         <div class="dialog-head">
           <div>
-            <p class="eyebrow">Duet workspace</p>
+            <p class="eyebrow">{appName} workspace</p>
             <h2 id="new-run-heading">New collaboration</h2>
           </div>
           <button type="button" class="btn btn-icon" onClick={onClose} aria-label="Close">
@@ -766,7 +776,7 @@ function Sidebar({
         <div class="brand">
           <DuetMark />
           <div class="brand-text">
-            <h1>Duet</h1>
+            <h1>{appName}</h1>
             <p>Codex + Claude</p>
           </div>
         </div>
@@ -1630,6 +1640,19 @@ export function App() {
   // service explicitly rejected CSRF before dispatch. A lost reply may mean
   // an action already ran, so never replay it after a network failure.
   const restoring = useRef<Promise<string> | null>(null);
+  const reconnect = useRef<() => void>(() => {});
+  const renewal = useRef<Promise<void> | null>(null);
+  const renewedAt = useRef(0);
+  function renewWindow(): Promise<void> {
+    return renewal.current ??= (async () => {
+      // A fresh session that is refused at once is a fault, not expiry.
+      if (Date.now() - renewedAt.current < 5000) throw new Error("The window session could not be renewed.");
+      const token = await withSessionLock(renewDesktopSession);
+      renewedAt.current = Date.now();
+      setCsrf(token);
+      reconnect.current();
+    })().finally(() => { renewal.current = null; });
+  }
   async function post(path: string, payload: unknown = {}): Promise<Response> {
     const body = JSON.stringify(payload);
     const send = (token: string) => fetch(path, {
@@ -1639,6 +1662,12 @@ export function App() {
       body,
     });
     const response = await send(csrf);
+    // In the app, replace an expired session but leave the decision to resend
+    // with the person: the caller reports the refusal.
+    if (await sessionEnded(response)) {
+      await renewWindow();
+      return response;
+    }
     if (response.status !== 403 || (await response.clone().json()).error !== "CSRF_REJECTED") {
       return response;
     }
@@ -1670,6 +1699,8 @@ export function App() {
       fetch("/api/runs", { credentials: "same-origin" }),
       fetch("/api/system", { credentials: "same-origin" }),
     ]);
+    // Reads are safe to repeat: renewing reconnects, and that reads again.
+    if (await sessionEnded(response) || await sessionEnded(systemResponse)) return renewWindow();
     if (!response.ok || !systemResponse.ok) throw new Error("Unable to load collaboration history.");
     const [next, system] = await Promise.all([response.json(), systemResponse.json()]);
     setRuns(current => {
@@ -1713,15 +1744,24 @@ export function App() {
       const token = await bootstrap(capability);
       if (disposed) return;
       setCsrf(token);
-      events = new EventSource("/api/events", { withCredentials: true });
       let initializing = true;
+      const open = () => {
+      events?.close();
+      const stream = events = new EventSource("/api/events", { withCredentials: true });
       events.addEventListener("ready", () => {
         setConnected(true);
         if (!initializing) {
           void withSessionLock(refresh, "shared").catch(() => setNotice("Couldn't sync history. Reload to check the latest status."));
         }
       });
-      events.onerror = () => setConnected(false);
+      stream.onerror = () => {
+        setConnected(false);
+        if (desktop && stream.readyState === EventSource.CLOSED) {
+          void fetch("/api/system", { credentials: "same-origin" })
+            .then(async response => { if (await sessionEnded(response)) await renewWindow(); })
+            .catch(() => {});
+        }
+      };
       events.addEventListener("projection", (event) => {
         const projection = JSON.parse((event as MessageEvent).data) as RunProjection;
         // Keep history targets steady while background runs stream updates.
@@ -1741,9 +1781,12 @@ export function App() {
           [`${item.runId}:${item.role}`]: item,
         }));
       });
+      };
+      open();
+      reconnect.current = () => { if (!disposed) open(); };
       // Wait for the subscription before taking the first snapshot. Merely
       // constructing EventSource doesn't mean its cookie has reached the server.
-      await waitForStream(events);
+      await waitForStream(events!);
       if (disposed) return;
       initializing = false;
       await refresh();
@@ -1753,6 +1796,26 @@ export function App() {
     });
     return () => { disposed = true; events?.close(); };
   }, []);
+
+  // Menu commands and wake-from-sleep arrive from the app.
+  useEffect(() => {
+    if (!desktop) return;
+    const handle = (event: Event) => {
+      const name = (event as CustomEvent<string>).detail;
+      if (name === "wake") reconnect.current();
+      else if (name === "new") {
+        if (selectedRunId) setCreatorOpen(true);
+        else document.querySelector<HTMLTextAreaElement>('textarea[name="goal"]')?.focus();
+      } else if (name === "search") {
+        setCreatorOpen(false);
+        const box = () => document.querySelector<HTMLInputElement>('input[aria-label="Search projects and tasks"]');
+        if (!box()?.offsetParent) document.querySelector<HTMLButtonElement>(".history-toggle")?.click();
+        setTimeout(() => box()?.focus(), 0);
+      }
+    };
+    window.addEventListener("quorum-command", handle);
+    return () => window.removeEventListener("quorum-command", handle);
+  }, [selectedRunId]);
 
   useLayoutEffect(() => {
     if (!selectedRunId) return;
@@ -1945,7 +2008,7 @@ export function App() {
       <main class="fatal">
         <div class="card fatal-card">
           <DuetMark/>
-          <h1>Duet</h1>
+          <h1>{appName}</h1>
           <div role="alert" class="error">
             {fatalError}
           </div>

@@ -23,6 +23,16 @@ final class Automation {
         }
     }
 
+    private func views<View: NSView>(of type: View.Type, in window: NSWindow?) -> [View] {
+        var found: [View] = []
+        func walk(_ view: NSView) {
+            if let match = view as? View { found.append(match) }
+            view.subviews.forEach(walk)
+        }
+        if let content = window?.contentView { walk(content) }
+        return found
+    }
+
     func observe(_ message: [String: Any]) {
         // Credentials are not repeated, even to tests.
         var copy = message
@@ -73,6 +83,22 @@ final class Automation {
         case "resize":
             window.window.setContentSize(NSSize(
                 width: message["width"] as? Double ?? 1180, height: message["height"] as? Double ?? 820))
+            reply(["id": id, "result": true])
+        case "sheet":
+            // What a dialog attached to the window says, and its buttons.
+            let sheet = window.window.attachedSheet
+            reply(["id": id, "result": [
+                "open": sheet != nil,
+                "text": views(of: NSTextField.self, in: sheet).map(\.stringValue).filter { !$0.isEmpty },
+                "buttons": views(of: NSButton.self, in: sheet).filter { !$0.isHidden }.map(\.title),
+            ] as [String: Any]])
+        case "press":
+            let title = message["button"] as? String ?? ""
+            let button = views(of: NSButton.self, in: window.window.attachedSheet).first { $0.title == title }
+            reply(["id": id, "result": button != nil])
+            button?.performClick(nil)
+        case "signin":
+            delegate.automationSignIn(message["provider"] as? String ?? "")
             reply(["id": id, "result": true])
         case "state":
             reply(["id": id, "result": delegate.automationState])

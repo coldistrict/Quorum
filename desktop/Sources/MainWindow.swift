@@ -8,6 +8,7 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
 {
     let window: NSWindow
     let webView: WKWebView
+    var startSignIn: ((String) -> Void)?
     /// Asks the service to replace this window's session.
     var renewSession: ((@escaping (String?) -> Void) -> Void)?
     private var origin: URL?
@@ -142,8 +143,13 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         let security = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, let origin, security.host == origin.host,
               security.port == origin.port ?? 0 else { return replyHandler(nil, "ORIGIN_REJECTED") }
-        guard let body = message.body as? [String: Any], body["type"] as? String == "renew",
-              let renewSession else { return replyHandler(nil, "UNSUPPORTED") }
+        guard let body = message.body as? [String: Any] else { return replyHandler(nil, "UNSUPPORTED") }
+        if body["type"] as? String == "signin", let provider = body["provider"] as? String, let startSignIn {
+            // The app asks the person before anything runs.
+            startSignIn(provider)
+            return replyHandler(true, nil)
+        }
+        guard body["type"] as? String == "renew", let renewSession else { return replyHandler(nil, "UNSUPPORTED") }
         renewSession { capability in
             if let capability { replyHandler(["capability": capability], nil) }
             else { replyHandler(nil, "RENEWAL_UNAVAILABLE") }

@@ -1,3 +1,4 @@
+import { appName } from "./desktop.ts";
 import { Copy, Check, FileText } from "lucide-preact";
 import { councilStatus, assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
@@ -608,7 +609,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
             ) : run.actions.length || run.state === "paused" ? (
               <p>The document will appear here after collaboration resumes. {run.actions.length ? "Resolve the request above to continue." : "The collaboration is currently paused."}</p>
             ) : !connected ? (
-              <p>Duet will refresh the latest activity when the connection returns.</p>
+              <p>{appName} will refresh the latest activity when the connection returns.</p>
             ) : run.state === "preflight_blocked" ? (
               <p>
                 Provider readiness must be resolved before collaboration can start. No second-provider
@@ -709,7 +710,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
         </summary>
         <div class="disclosure-body">
           <p>
-            Duet recorded {seconds} seconds of work and {total.toLocaleString()} input, cached input and output
+            {appName} recorded {seconds} seconds of work and {total.toLocaleString()} input, cached input and output
             tokens. Output includes reported reasoning tokens.
             {noResponse > 0 && <strong> {noResponse} {noResponse === 1 ? "attempt ended" : "attempts ended"} without a response.</strong>}
           </p>
@@ -726,7 +727,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
             <p>
               {rejected.length === 1 ? "One response failed" : `${rejected.length} responses failed`} validation.{" "}
               {rejected.map((s) => `${PROVIDER_NAME[s.role]} (${(s.output as { code?: string })?.code ?? "unknown"})`).join(", ")}.
-              {repairs !== undefined && <> Duet started {repairs} automatic {repairs === 1 ? "correction" : "corrections"}.</>}
+              {repairs !== undefined && <> {appName} started {repairs} automatic {repairs === 1 ? "correction" : "corrections"}.</>}
             </p>
           ) : null}
           <h3>Models for this run</h3>
@@ -743,7 +744,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
                 : "No response settings recorded yet"}
             </p>;
           })}
-          <p>These settings describe what Duet sent. Providers may omit the applied effort from their replies.</p>
+          <p>These settings describe what {appName} sent. Providers may omit the applied effort from their replies.</p>
           <h3>Providers</h3>
           {ROLES.map((role) => (
             <Diagnostic key={role} summary={<>
