@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if history.before != nil { choices.insert("Use Previous History", at: 1) }
         choices.forEach { alert.addButton(withTitle: $0) }
         // Behind any dialog already there. Without this one there is no way on.
-        alert.beginSheetModal(for: main.window) { [weak self] response in
+        alert.ask(on: main.window) { [weak self] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             guard choices.indices.contains(index) else { return }
             switch choices[index] {
@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     + "Otherwise it is used the next time Quorum opens."
                 alert.addButton(withTitle: "Switch Now")
                 alert.addButton(withTitle: "Later")
-                alert.beginSheetModal(for: self.main.window) { [weak self] response in
+                alert.ask(on: self.main.window) { [weak self] response in
                     guard let self, response == .alertFirstButtonReturn else { return }
                     // Another review may have started while the question waited.
                     if self.active > 0 { self.waitingChoice = progress } else { after(0.3) { self.reopen(progress) } }
@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        alert.beginSheetModal(for: main.window)
+        alert.ask(on: main.window)
     }
 
     private func receive(_ message: [String: Any]) {
@@ -333,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             alert.messageText = "This window stopped working"
             alert.informativeText = "Reviews are not affected and continue in the background."
             alert.addButton(withTitle: "Reload")
-            alert.beginSheetModal(for: self.main.window) { [weak self] _ in self?.reloadPage() }
+            alert.ask(on: self.main.window) { [weak self] _ in self?.reloadPage() }
         }
     }
 
@@ -386,7 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             + "and nothing is sent again unless you resume."
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Stop and Quit")
-        alert.beginSheetModal(for: main.window) { [weak self] response in
+        alert.ask(on: main.window) { [weak self] response in
             guard let self else { return }
             if response == .alertSecondButtonReturn {
                 self.stopConfirmed = true

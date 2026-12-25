@@ -42,6 +42,16 @@ func after(_ seconds: TimeInterval, _ work: @escaping () -> Void) {
     RunLoop.main.add(Timer(timeInterval: seconds, repeats: false) { _ in work() }, forMode: .common)
 }
 
+extension NSAlert {
+    /// Asks on a window, after any dialog already there. AppKit would otherwise
+    /// refuse to quit while a question is open, without a word, and so block a
+    /// log-out as well.
+    func ask(on window: NSWindow, answer: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        self.window.preventsApplicationTerminationWhenModal = false
+        beginSheetModal(for: window, completionHandler: answer)
+    }
+}
+
 /// The few choices the app itself remembers.
 struct Settings: Codable {
     /// The Gemini runtime the person picked, if not the one beside the app.

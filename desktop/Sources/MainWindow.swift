@@ -206,7 +206,7 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         alert.informativeText = String(url.absoluteString.prefix(600))
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Open")
-        alert.beginSheetModal(for: window) { response in
+        alert.ask(on: window) { response in
             if response == .alertSecondButtonReturn { NSWorkspace.shared.open(url) }
         }
     }
@@ -217,7 +217,7 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         alert.messageText = message
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window) { completionHandler($0 == .alertSecondButtonReturn) }
+        alert.ask(on: window) { completionHandler($0 == .alertSecondButtonReturn) }
     }
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,

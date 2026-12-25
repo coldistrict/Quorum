@@ -44,7 +44,7 @@ final class History {
         alert.addButton(withTitle: "Back Up and Open")
         alert.addButton(withTitle: "Start Empty")
         alert.addButton(withTitle: "Quit")
-        alert.beginSheetModal(for: window) { [locations, emptyStorage] response in
+        alert.ask(on: window) { [locations, emptyStorage] response in
             if response == .alertThirdButtonReturn { return NSApp.terminate(nil) }
             if response == .alertFirstButtonReturn {
                 settings.historyPath = duet.path
@@ -81,7 +81,7 @@ final class History {
             + (existing ? "\n\nQuorum backs it up before first use." : "\n\nThis folder has no history yet.")
         confirm.addButton(withTitle: "Cancel")
         confirm.addButton(withTitle: "Use This Folder")
-        confirm.beginSheetModal(for: window) { [weak self, locations] response in
+        confirm.ask(on: window) { [weak self, locations] response in
             guard response == .alertSecondButtonReturn else { return }
             var settings = Settings.load(locations.support)
             let earlier = settings
@@ -95,7 +95,7 @@ final class History {
                 let failed = NSAlert()
                 failed.messageText = "The choice could not be saved"
                 failed.informativeText = error.localizedDescription
-                failed.beginSheetModal(for: window)
+                failed.ask(on: window)
             }
         }
     }

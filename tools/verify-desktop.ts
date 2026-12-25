@@ -903,6 +903,33 @@ check("M6 menus offer only what can be done, and the usual Mac commands", async 
   }
 });
 
+check("M6 an open dialog does not stop Quorum from quitting", async () => {
+  const box = sandbox();
+  // Stands in for a sign-in command that waits for the browser.
+  const record = join(box.root, "signing-in");
+  const program = join(box.root, "login.sh");
+  writeFileSync(program, `#!/bin/sh\necho $$ > "${record}"\nexec /bin/sleep 600\n`, { mode: 0o755 });
+  for (const event of [undefined, "log-out"]) {
+    rmSync(record, { force: true });
+    const app = launch(box, { QUORUM_LOGIN_PROGRAM: program });
+    try {
+      await app.waitFor(page.ready, "the composer");
+      await app.send("signin", { provider: "claude" });
+      await dialog(app, "Sign in to Claude?");
+      await app.send("press", { button: "Continue" });
+      await dialog(app, "Finish signing in to Claude");
+      await until(() => existsSync(record) && readFileSync(record, "utf8").trim() !== "", "the sign-in command");
+      const signingIn = Number(readFileSync(record, "utf8"));
+      await app.send("quit", { event });
+      assert.equal(await Promise.race([app.exited, pause(10_000).then(() => "still running")]), 0);
+      await until(() => !alive(signingIn), "the sign-in command to end", 5_000);
+    } finally {
+      app.process.kill("SIGKILL");
+    }
+  }
+  box.remove();
+});
+
 check("M6 installing replaces a closed app and refuses a running one", async () => {
   const box = sandbox();
   const target = join(box.root, "Applications", "Quorum.app");
