@@ -34,7 +34,6 @@ function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (theme: Them
 export function Sidebar({
   runs,
   selectedId,
-  now,
   onSelect,
   onNew,
   hideNew,
@@ -43,7 +42,6 @@ export function Sidebar({
 }: {
   runs: RunProjection[];
   selectedId: string | null;
-  now: number;
   onSelect: (id: string) => void;
   onNew: () => void;
   hideNew: boolean;
@@ -72,7 +70,7 @@ export function Sidebar({
         {Icon.chevron({ size: 16 })}
       </button>
       <nav id="collaboration-history" class={`run-list${historyOpen ? " run-list-open" : ""}`} aria-labelledby="run-list-heading">
-        <ProjectHistory runs={runs} selectedId={selectedId} now={now} onSelect={id => { onSelect(id); setHistoryOpen(false); }} />
+        <ProjectHistory runs={runs} selectedId={selectedId} onSelect={id => { onSelect(id); setHistoryOpen(false); }} />
       </nav>
       <div class="sidebar-foot">
         <ThemeToggle theme={theme} onChange={onTheme} />

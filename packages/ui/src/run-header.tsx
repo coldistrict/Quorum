@@ -3,11 +3,10 @@ import { CornerDownRight, Folder } from "lucide-preact";
 import { useEffect, useState } from "preact/hooks";
 import { billingLabel } from "./billing.tsx";
 import { reviewNames } from "./review-settings.tsx";
-import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, firstLine, humanize, relativeTime, runStatus } from "./ui.tsx";
+import { Icon, PROVIDER_NAME, ProviderMark, RelativeTime, StatusPill, firstLine, humanize, runStatus } from "./ui.tsx";
 
 export function RunHeader({
   run, connected,
-  now,
   exportOutcome,
   onCancel,
   cancelling,
@@ -16,7 +15,6 @@ export function RunHeader({
 }: {
   cancelling: boolean;
   run: RunProjection;
-  now: number;
   connected: boolean;
   exportOutcome: { runId: string; destination: string } | null;
   onCancel: () => void;
@@ -65,14 +63,14 @@ export function RunHeader({
               <>
                 {" · "}
                 <time dateTime={started} title={new Date(started).toLocaleString()}>
-                  started {relativeTime(started, now)}
+                  started <RelativeTime at={started} />
                 </time>
               </>
             ) : null}
             {run.completedAt ? (
               <>
                 {" · "}
-                <time dateTime={run.completedAt}>finished {relativeTime(run.completedAt, now)}</time>
+                <time dateTime={run.completedAt}>finished <RelativeTime at={run.completedAt} /></time>
               </>
             ) : null}
           </p>

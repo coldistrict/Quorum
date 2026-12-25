@@ -1,5 +1,6 @@
 import { CodeXml, Asterisk } from "lucide-preact";
 import type { ComponentChildren } from "preact";
+import { useClock } from "./clock.ts";
 import { councilStatus, COMPOSER_CLAUDE_MODEL, type CouncilProjection, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
 
 /** Shared presentational primitives. Nothing here talks to the network. */
@@ -96,6 +97,11 @@ export function runStatus(run: RunProjection): { label: string; tone: Tone } {
   if (run.state === "draft") return { label: "Not started", tone: "muted" };
   if (run.state === "waiting_user") return { label: "Waiting for you", tone: "attention" };
   return { label: "Working", tone: "working" };
+}
+
+/** "5 min ago", kept current without rendering anything around it. */
+export function RelativeTime({ at }: { at: string | null | undefined }) {
+  return <>{useClock(() => relativeTime(at, Date.now()), 30_000)}</>;
 }
 
 export function relativeTime(iso: string | null | undefined, now: number): string {

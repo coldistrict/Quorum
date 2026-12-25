@@ -73,12 +73,6 @@ export function App() {
     }
     setDraftLoaded(true);
   }
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     if (theme === "system") delete document.documentElement.dataset.theme;
@@ -682,7 +676,6 @@ export function App() {
       <Sidebar
         runs={runs}
         selectedId={selected?.runId ?? null}
-        now={now}
         onSelect={(id) => {
           focusRun.current = true;
           setSelectedRunId(id);
@@ -746,7 +739,6 @@ export function App() {
               <RunHeader
                 connected={connected}
                 run={selected}
-                now={now}
                 exportOutcome={exportOutcome}
                 onContinue={() => {
                   changeProject(selected.runId, selected.goal?.projectContext || "");

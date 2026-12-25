@@ -540,10 +540,11 @@ small {
   background: var(--accent-soft);
 }
 
-.pill-working .pill-dot,
-.status-dot.tone-working {
+/* The one sign of life on the page. The compositor blends opacity by itself,
+   so nothing is repainted while it runs. */
+.pill-working .pill-dot {
   background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite;
+  animation: breathe 2.4s ease-in-out infinite;
 }
 
 .pill-attention,
@@ -556,10 +557,9 @@ small {
   background: var(--warn-soft);
 }
 
-.pill-attention .pill-dot,
-.status-dot.tone-attention {
+/* Waiting for an answer can last for days, so it stands still. */
+.pill-attention .pill-dot {
   background: var(--warn);
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .pill-ok,
@@ -572,8 +572,7 @@ small {
   background: var(--ok-soft);
 }
 
-.pill-ok .pill-dot,
-.status-dot.tone-ok {
+.pill-ok .pill-dot {
   background: var(--ok);
 }
 
@@ -587,8 +586,7 @@ small {
   background: var(--warn-soft);
 }
 
-.pill-warn .pill-dot,
-.status-dot.tone-warn {
+.pill-warn .pill-dot {
   background: var(--warn);
 }
 
@@ -602,8 +600,7 @@ small {
   background: var(--bad-soft);
 }
 
-.pill-bad .pill-dot,
-.status-dot.tone-bad {
+.pill-bad .pill-dot {
   background: var(--bad);
 }
 
@@ -616,14 +613,15 @@ small {
   color: var(--accent-strong);
 }
 
-@keyframes pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 35%, transparent);
-  }
+@keyframes breathe {
   50% {
-    box-shadow: 0 0 0 5px transparent;
+    opacity: 0.35;
   }
+}
+
+/* Nothing moves in a window that nobody can see. */
+:root[data-hidden] :is(.pill-dot, .spinner) {
+  animation: none;
 }
 
 /* fields */
@@ -1323,7 +1321,6 @@ details[open] > summary .disclosure-chevron {
 
 .composer-dialog::backdrop {
   background: rgba(20, 20, 24, 0.45);
-  backdrop-filter: blur(3px);
 }
 
 .composer-dialog[open] {
@@ -2215,39 +2212,6 @@ details[open] > summary .disclosure-chevron {
   font-size: 0.95rem;
 }
 
-.skeleton {
-  display: grid;
-  gap: 0.6rem;
-  max-width: 40rem;
-  margin-top: 1rem;
-}
-
-.skeleton span {
-  display: block;
-  height: 0.85rem;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--surface-3) 0%, var(--surface-4) 50%, var(--surface-3) 100%);
-  background-size: 200% 100%;
-  animation: shimmer 1.6s linear infinite;
-}
-
-.skeleton span:nth-child(2) {
-  width: 85%;
-}
-
-.skeleton span:nth-child(3) {
-  width: 60%;
-}
-
-@keyframes shimmer {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-
 .document-caveat {
   display: flex;
   gap: 0.5rem;
@@ -2472,7 +2436,6 @@ details[open] > summary .disclosure-chevron {
 
 .state-dot-live {
   background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .model-line {

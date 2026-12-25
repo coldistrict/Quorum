@@ -21,4 +21,8 @@ window.addEventListener("hashchange", () => {
   if (/^#[A-Za-z0-9_-]{43}$/.test(window.location.hash)) window.location.reload();
 });
 
+const markHidden = () => document.documentElement.toggleAttribute("data-hidden", document.hidden);
+document.addEventListener("visibilitychange", markHidden);
+markHidden();
+
 render(<App />, document.getElementById("app")!);

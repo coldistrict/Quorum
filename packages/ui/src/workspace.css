@@ -268,7 +268,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .phase-progress .active span { color:var(--accent-strong); }
 .phase-progress > div > div { display:flex; gap:3px; }
 .phase-progress i { height:6px; border-radius:4px; flex:1; background:var(--line); margin-top:.4rem; }
-.phase-progress i.active { background:var(--accent); animation:pulse 1.8s ease-in-out infinite; }
+.phase-progress i.active { background:var(--accent); }
 .phase-progress i.done { background:var(--ok); }
 .now-line { display:flex; gap:.6rem; align-items:center; font-size:.88rem; font-weight:575; }
 @media (max-width: 540px) {

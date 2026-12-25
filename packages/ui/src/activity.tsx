@@ -1,3 +1,4 @@
+import { useClock } from "./clock.ts";
 import { appName } from "./desktop.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
@@ -75,14 +76,10 @@ function seconds(ms: number) {
 }
 
 function Timer({ start }: { start: string }) {
-  const [time, setTime] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setTime(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const elapsed = useClock(() => seconds(Date.now() - Date.parse(start)), 1000);
   return (
     <span class="timer">
-      <Clock3 size={13} /> {seconds(time - Date.parse(start))}
+      <Clock3 size={13} /> {elapsed}
     </span>
   );
 }

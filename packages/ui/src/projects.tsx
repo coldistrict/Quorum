@@ -13,7 +13,7 @@ import {
   Search,
   X,
 } from "lucide-preact";
-import { firstLine, relativeTime, runStatus } from "./ui.tsx";
+import { RelativeTime, firstLine, runStatus } from "./ui.tsx";
 
 export function projectLabel(path: string) {
   return path.split("/").filter(Boolean).at(-1) || "/";
@@ -87,12 +87,10 @@ export function ProjectHistory({
   runs,
   selectedId,
   onSelect,
-  now,
 }: {
   runs: RunProjection[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  now: number;
 }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "gemini">("all");
@@ -260,7 +258,7 @@ export function ProjectHistory({
                                   ? `${current === "codex" ? "Codex" : "Claude"} · Call ${calls}`
                                   : status.label}
                               </span>
-                              {relativeTime(run.goal?.createdAt, now)}
+                              <RelativeTime at={run.goal?.createdAt} />
                             </span>
                           </span>
                         </button>
