@@ -385,6 +385,88 @@ check("M3 a second copy finds the history taken and brings the first forward", a
   }
 });
 
+const field = (name: string) => `document.querySelector('[name="${name}"]')`;
+
+check("M4 familiar defaults, and an unsent brief that survives a restart", async () => {
+  const box = sandbox();
+  let app = launch(box);
+  try {
+    await app.waitFor(page.ready, "the composer");
+    const defaults = await app.eval(`return [
+      document.querySelector('[name="planningProfile"]:checked').value,
+      ${field("codexModel")}.value, ${field("claudeModel")}.selectedOptions[0].textContent,
+      ${field("codexEffort")}.value, ${field("claudeEffort")}.value,
+      Boolean(${field("advisorEnabled")}) ]`);
+    assert.deepEqual(defaults, ["standard", "default", "Opus 5.6", "high", "high", false]);
+    await app.eval(`document.querySelector('[name="planningProfile"][value="deep"]').click(); return true`);
+    const deep = await app.waitFor(`return ${field("autoCouncil")} && document.querySelector('.automatic-council').innerText`, "Deep options");
+    assert.match(deep, /Starting shares the brief, constraints, conditions, clarifications and agreed text with Google/);
+    assert.equal(await app.eval(`return ${field("councilEffort")}.value + ${field("autoCouncil")}.checked`), "hightrue");
+
+    await app.eval(page.typeGoal("An unfinished thought"));
+    await app.eval(`const s = ${field("claudeEffort")}; s.value = 'xhigh'; s.dispatchEvent(new Event('change', {bubbles:true}));
+      ${field("autoCouncil")}.click();
+      [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Dark').click(); return true`);
+    await new Promise((done) => setTimeout(done, 900));
+    await app.quit();
+
+    app = launch(box);
+    await app.waitFor(`return document.querySelector('textarea[name="goal"]')?.value === 'An unfinished thought'`, "the saved brief");
+    await app.waitFor(`return ${field("claudeEffort")}?.value === 'xhigh'`, "the saved effort");
+    assert.equal(await app.eval(`return document.querySelector('[name="planningProfile"]:checked').value`), "deep");
+    assert.equal(await app.eval(`return ${field("autoCouncil")}.checked`), false);
+    assert.equal(await app.eval(`return document.documentElement.dataset.theme`), "dark");
+    assert.equal(box.dispatches().length, 0, "restoring a draft sent something");
+
+    await app.eval(page.submit);
+    await finished(app, "An unfinished thought");
+    await new Promise((done) => setTimeout(done, 900));
+    await app.quit();
+    app = launch(box);
+    await app.waitFor(`return document.body.innerText.includes('An unfinished thought')`, "history");
+    assert.equal(await app.eval(`return document.documentElement.dataset.theme`), "dark");
+    assert.equal(await app.eval(`return [...document.querySelectorAll('textarea[name="goal"]')].map(t => t.value).join('')`), "");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M4 a second review waits its turn and Cancel answers at once", async () => {
+  const box = sandbox();
+  const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "3000" });
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(page.typeGoal("The long one"));
+    await app.eval(page.submit);
+    await app.waitFor(`return document.querySelector('.run-header')?.innerText.includes('The long one')`, "the first review");
+    for (let i = 0; i < 50 && (await app.state()).badge !== "1"; i++) await new Promise((done) => setTimeout(done, 100));
+    assert.equal((await app.state()).badge, "1");
+    await app.eval(`window.dispatchEvent(new CustomEvent('quorum-command', {detail: 'new'})); return true`);
+    await app.waitFor(`return Boolean(document.querySelector('.composer-dialog[open] textarea[name="goal"]'))`, "a new brief");
+    await app.eval(`const box = document.querySelector('.composer-dialog[open] textarea[name="goal"]');
+      box.value = 'The waiting one'; box.dispatchEvent(new Event('input', {bubbles:true})); return true`);
+    await app.eval(`document.querySelector('.composer-dialog[open] form').requestSubmit(); return true`);
+    await app.waitFor(`return document.querySelector('.run-header')?.innerText.includes('Waiting its turn')`, "the queued label");
+    assert.equal(box.dispatches().filter((c) => c.runId && c.at).map((c) => c.runId).filter((v, i, all) => all.indexOf(v) === i).length, 1);
+    const shown = await app.eval<{ label: string; ms: number }>(`
+      const button = [...document.querySelectorAll('.run-header button')].find(b => b.textContent.includes('Cancel'));
+      const start = performance.now();
+      button.click();
+      for (;;) {
+        const text = document.querySelector('.run-header')?.innerText ?? '';
+        const label = text.match(/Cancell\\w+/)?.[0];
+        if (label || performance.now() - start > 3000) return { label: label ?? text, ms: performance.now() - start };
+        await new Promise(next => setTimeout(next, 10));
+      }`);
+    assert.ok(shown.ms < 1000, `feedback took ${shown.ms} ms`);
+    await app.waitFor(`return document.querySelector('.run-header')?.innerText.includes('Cancelled')`, "cancellation");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
 export async function finished(app: Driven, goal?: string) {
   await app.waitFor(
     `const runs = await (await fetch('/api/runs')).json();

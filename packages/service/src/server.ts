@@ -6,11 +6,15 @@ import { CodexAppServerClient, codexBinary as installedCodex } from "@collab/ada
 import {
   createReadStream,
   existsSync,
+  mkdirSync,
   readFileSync,
+  renameSync,
   realpathSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { ReviewSlot } from "./review-slot.ts";
 import { createHash } from "node:crypto";
 import { dirname, extname, join, normalize } from "node:path";
 import { URL } from "node:url";
@@ -98,6 +102,14 @@ export interface CollabServerOptions {
    * adviser requests and every other kind of billing are refused.
    */
   planningOnly?: boolean;
+  /** One review at a time; the rest wait their turn. */
+  serialReviews?: boolean;
+  /** Where the app window's unsent draft, selection and theme are kept. */
+  uiStateFile?: string;
+  /** Hold reviews while memory pressure cannot be read. */
+  pauseOnUnknownPressure?: boolean;
+  /** Verification only: stands in for the system's memory reading. */
+  memoryPressure?: () => Promise<ResourceSample["memoryPressure"]>;
   /** The user's installed Gemini runtime, when there is no checkout copy. */
   antigravityBinary?: string;
 }
@@ -178,7 +190,7 @@ export function createCollabServer(options: CollabServerOptions) {
       store.db.prepare("DELETE FROM security_sessions WHERE token_hash=?").run(tokenHash);
     },
   });
-  const resources = new ResourceGovernor();
+  const resources = new ResourceGovernor({ pauseOnUnknown: options.pauseOnUnknownPressure === true });
   // Browser cookies are shared across localhost ports. Distinct databases
   // need distinct cookie names; the stable file identity also survives restart.
   const sessionCookieName = `collab_session_${createHash('sha256')
@@ -243,8 +255,23 @@ export function createCollabServer(options: CollabServerOptions) {
   let actualPort = 0;
   let memoryPressure: ResourceSample["memoryPressure"] = "unknown";
   const refreshMemoryPressure = async () => {
-    memoryPressure = await readMacMemoryPressure();
+    memoryPressure = await (options.memoryPressure ?? readMacMemoryPressure)();
   };
+  /** Three tries at a reading before a review is told it cannot start. */
+  const settleMemoryPressure = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (resources.current().lastSample?.memoryPressure !== "unknown" && resources.current().lastSample) return;
+      if (attempt) await new Promise((done) => setTimeout(done, 1_000));
+      await refreshMemoryPressure();
+      resources.sample({ rssBytes: process.memoryUsage().rss, memoryPressure, eventLoopLagMs: 0 });
+    }
+  };
+  const slot = options.serialReviews
+    ? new ReviewSlot(
+        (runId) => publish(runId),
+        options.pauseOnUnknownPressure ? settleMemoryPressure : undefined,
+      )
+    : undefined;
   void refreshMemoryPressure();
   const memoryPressureInterval = setInterval(() => {
     void refreshMemoryPressure();
@@ -302,6 +329,8 @@ export function createCollabServer(options: CollabServerOptions) {
   }
 
   function publish(runId: string): void {
+    // A Council can wait for its turn before it has any events of its own.
+    if (!store.projection(runId).goal) return;
     const projection = projectionForView(runId);
     const payload = `event: projection\ndata: ${JSON.stringify(projection)}\n\n`;
     for (const subscriber of subscribers) subscriber.write(payload);
@@ -312,6 +341,7 @@ export function createCollabServer(options: CollabServerOptions) {
     return {
       ...projection,
       ...(projection.council ? {planning:effectivePlanning(projection)} : {}),
+      ...(slot?.waiting(runId) ? { queued: true } : {}),
       overhead: composeOverheadView(projection, store.usageRecords(runId)),
     };
   }
@@ -319,6 +349,7 @@ export function createCollabServer(options: CollabServerOptions) {
   const codexBinary =
     options.codexBinary ?? installedCodex;
   const providerExecutionGate = new ProviderExecutionGate();
+  const refuseAdviser = () => { throw new Error("READ_ONLY_PLANNING_ONLY"); };
   const advisorService = new AdvisorService(store, {
     stateRoot: dirname(options.stateFile),
     publish,
@@ -326,14 +357,18 @@ export function createCollabServer(options: CollabServerOptions) {
       const state = resources.current();
       return { admitHeavyWork: state.admitHeavyWork, degraded: state.degraded };
     },
-    ports: realAdvisorPorts({
-      codexBinary,
-      ...(options.environment ? { environment: options.environment } : {}),
-    }),
+    ports: options.planningOnly
+      ? { codex: refuseAdviser, claude: refuseAdviser } as unknown as ReturnType<typeof realAdvisorPorts>
+      : realAdvisorPorts({
+          codexBinary,
+          ...(options.environment ? { environment: options.environment } : {}),
+        }),
     executionGate: providerExecutionGate,
   });
-  store.appendListener = (event) => advisorService.noteEvent(event);
+  if (!options.planningOnly) store.appendListener = (event) => advisorService.noteEvent(event);
   const coordinator = new Coordinator(store, {
+    ...(options.planningOnly ? { planningOnly: true } : {}),
+    ...(slot ? { slot } : {}),
     ...(options.critic ? {critic:options.critic} : options.planning?.portFactory ? {} :
       options.desktop && !options.antigravityBinary ? {critic:geminiNotSetUp} : {
       critic:antigravity(result => {
@@ -424,6 +459,23 @@ export function createCollabServer(options: CollabServerOptions) {
         json(response, 200, { opened: true });
         return;
       }
+      if (url.pathname === "/api/ui-state" && options.uiStateFile) {
+        sessionFor(request, request.method === "POST");
+        if (request.method === "POST") {
+          const state = await readBody(request, 65_536);
+          if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error("INVALID_UI_STATE");
+          mkdirSync(dirname(options.uiStateFile), { recursive: true, mode: 0o700 });
+          // Like saved reviews, a saved draft never keeps a pasted secret.
+          writeFileSync(options.uiStateFile + ".new", redactSecrets(JSON.stringify(state)), { mode: 0o600 });
+          renameSync(options.uiStateFile + ".new", options.uiStateFile);
+          return json(response, 200, { saved: true });
+        }
+        if (request.method === "GET") {
+          let saved: unknown = {};
+          try { saved = JSON.parse(readFileSync(options.uiStateFile, "utf8")); } catch { /* none yet */ }
+          return json(response, 200, saved);
+        }
+      }
       if (request.method === "GET" && url.pathname === "/api/system") {
         sessionFor(request);
         json(response, 200, {
@@ -487,6 +539,8 @@ export function createCollabServer(options: CollabServerOptions) {
         sessionFor(request, true);
         const input = (await readBody(request)) as CreateRunInput;
         const runId = coordinator.createRun(input);
+        // Let the run reach the queue, so the reply says whether it is waiting.
+        await null;
         publish(runId);
         json(response, 201, projectionForView(runId));
         return;
@@ -651,6 +705,7 @@ export function createCollabServer(options: CollabServerOptions) {
           String(body.action ?? ""),
           typeof body.details === "string" ? body.details : "",
         );
+        await null;
         publish(actionMatch[1]!);
         json(response, 200, projectionForView(actionMatch[1]!));
         return;

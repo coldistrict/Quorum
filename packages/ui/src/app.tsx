@@ -5,6 +5,7 @@ import { BriefHeader, Examples, ModelFields, Destination, Guide, HowItWorks } fr
 import { ActivityRail } from "./activity.tsx";
 import { bootstrap, readWithSession, waitForStream, withSessionLock } from "./session.ts";
 import { appName, desktop, renewDesktopSession, sessionEnded, signIn } from "./desktop.ts";
+import { applyFields, loadSavedState, readFields, type SavedState } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -446,6 +447,10 @@ interface ComposerProps {
   onSubmit: (event: Event) => void;
   submitting: boolean;
   submitError: string;
+  /** A draft to put back, and a flag that turns true once it has loaded. */
+  draft: { current: SavedState };
+  draftLoaded: boolean;
+  onFields: (fields: Record<string, string | boolean>) => void;
 }
 
 function Composer(props: ComposerProps) {
@@ -468,6 +473,12 @@ function Composer(props: ComposerProps) {
   } = props;
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (props.draftLoaded && props.draft.current.fields && formRef.current) {
+      applyFields(formRef.current, props.draft.current.fields);
+    }
+  }, [props.draftLoaded]);
   const { goal, setGoal } = props;
   useLayoutEffect(() => {
     if (submitError) errorRef.current?.focus();
@@ -509,7 +520,9 @@ function Composer(props: ComposerProps) {
       </div>
   );
   return (
-    <form class="composer" onSubmit={onSubmit} aria-busy={submitting}>
+    <form class="composer" ref={formRef} onSubmit={onSubmit} aria-busy={submitting}
+      onInput={(event) => props.onFields(readFields(event.currentTarget))}
+      onChange={(event) => props.onFields(readFields(event.currentTarget))}>
       <fieldset class="composer-fields" disabled={submitting}>
       {legacyDemo ? workspaceField : null}
       <div class="brief-box">
@@ -895,9 +908,11 @@ function RunHeader({
   now,
   exportOutcome,
   onCancel,
+  cancelling,
   onContinue,
   onExport,
 }: {
+  cancelling: boolean;
   run: RunProjection;
   now: number;
   connected: boolean;
@@ -980,8 +995,8 @@ function RunHeader({
             {status.label}
           </StatusPill>
           {!run.completedAt ? (
-            <button type="button" class="btn" onClick={onCancel}>
-              {Icon.stop({ size: 14 })} Cancel
+            <button type="button" class="btn" onClick={onCancel} disabled={cancelling}>
+              {Icon.stop({ size: 14 })} {cancelling ? "Cancelling…" : "Cancel"}
             </button>
           ) : (
             run.planning ? <button type="button" class="btn btn-primary" onClick={onContinue}>
@@ -1474,6 +1489,32 @@ export function App() {
   const [readableRootsText, setReadableRootsText] = useState("");
   const [readableRootsTouched, setReadableRootsTouched] = useState(false);
   const [theme, setTheme] = useState<Theme>(readTheme);
+  const draft = useRef<SavedState>({});
+  const [draftLoaded, setDraftLoaded] = useState(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>();
+  const latest = useRef<SavedState>({});
+  const poster = useRef<(state: SavedState) => Promise<unknown>>(async () => {});
+  function saveDraftSoon(): void {
+    if (!desktop || !draftLoaded) return;
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      const state = latest.current;
+      // Choices are kept with an unsent brief; without one the defaults return.
+      void poster.current(state.goal?.trim() ? state : { ...state, fields: {} }).catch(() => {});
+    }, 300);
+  }
+  async function restoreSavedState(): Promise<void> {
+    const saved = await loadSavedState();
+    draft.current = saved;
+    latest.current = { ...saved };
+    if (saved.theme === "light" || saved.theme === "dark") setTheme(saved.theme);
+    if (saved.goal) setGoal(saved.goal);
+    if (saved.projectRunId || saved.workspace) {
+      setProjectRunId(saved.projectRunId ?? "");
+      setWorkspace(saved.workspace ?? "");
+    }
+    setDraftLoaded(true);
+  }
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -1727,6 +1768,7 @@ export function App() {
     setSelectedRunId(
       (current) =>
         current ??
+        (next as RunProjection[]).find((run) => run.runId === draft.current.selectedRunId)?.runId ??
         (next as RunProjection[]).find((run) => run.planning && run.runId === new URLSearchParams(location.search).get("run"))?.runId ??
         (next as RunProjection[]).find((run) => run.actions.length > 0)?.runId ??
         (next as RunProjection[]).find((run) => !run.completedAt)?.runId ??
@@ -1789,6 +1831,7 @@ export function App() {
       await waitForStream(events!);
       if (disposed) return;
       initializing = false;
+      if (desktop) await restoreSavedState();
       await refresh();
     }).catch((caught) => {
       events?.close();
@@ -1816,6 +1859,15 @@ export function App() {
     window.addEventListener("quorum-command", handle);
     return () => window.removeEventListener("quorum-command", handle);
   }, [selectedRunId]);
+
+  poster.current = (state) => post("/api/ui-state", state);
+  useEffect(() => {
+    latest.current = {
+      ...latest.current, goal, workspace, projectRunId, theme,
+      ...(selectedRunId ? { selectedRunId } : {}),
+    };
+    saveDraftSoon();
+  }, [goal, workspace, projectRunId, theme, selectedRunId, draftLoaded]);
 
   useLayoutEffect(() => {
     if (!selectedRunId) return;
@@ -1909,6 +1961,8 @@ export function App() {
       setSelectedRunId(body.runId);
       setCreatorOpen(false);
       setGoal("");
+      draft.current = {};
+      latest.current = { ...latest.current, goal: "", fields: {}, workspace: "", projectRunId: "" };
       setComposerVersion((version) => version + 1);
       if (!legacyDemo) changeProject("", "");
       setExportOutcome(null);
@@ -1998,9 +2052,17 @@ export function App() {
     }
   }
 
+  const [cancelling, setCancelling] = useState<string | null>(null);
   async function cancelRun(): Promise<void> {
-    const run = await runAction<RunProjection>("cancel", "Unable to cancel the collaboration.");
-    if (run) setRuns((current) => mergeRun(current, run));
+    if (!selected) return;
+    // Say so at once; the providers can take a while to stop.
+    setCancelling(selected.runId);
+    try {
+      const run = await runAction<RunProjection>("cancel", "Unable to cancel the collaboration.");
+      if (run) setRuns((current) => mergeRun(current, run));
+    } finally {
+      setCancelling(null);
+    }
   }
 
   if (fatalError) {
@@ -2028,6 +2090,12 @@ export function App() {
     workspacePickerOpen,
     workspacePickerError,
     readableRootsText,
+    draft,
+    draftLoaded,
+    onFields: (fields) => {
+      latest.current.fields = fields;
+      saveDraftSoon();
+    },
     onReadableRoots: (value) => {
       setReadableRootsTouched(true);
       setReadableRootsText(value);
@@ -2118,6 +2186,7 @@ export function App() {
                   setCreatorOpen(true);
                 }}
                 onCancel={cancelRun}
+                cancelling={cancelling === selected.runId}
                 onExport={exportRun}
               />
               {selected.goal?.continuation && <button type="button" class="parent-link" onClick={() => {

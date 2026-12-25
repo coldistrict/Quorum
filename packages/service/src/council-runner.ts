@@ -164,7 +164,7 @@ export class CouncilRunner {
   // Only a fresh transition out of Deep can launch a provider without a resume.
   beginAutomatic(sourceId: string) {
     const id = this.linkAutomatic(sourceId);
-    if (id) this.start(id);
+    if (id) this.start(id, undefined, false, true);
   }
 
   recoverHandoff(sourceId: string) {
@@ -234,8 +234,9 @@ export class CouncilRunner {
     try {
       check(this.critic);
       if (this.options.admitWork?.() === false) {
-        issue = "resources";
-        throw new Error("Resources unavailable");
+        // Short of memory is a reason to wait, not to fail the review.
+        this.append(run, "council_paused", "coordinator", { stage: phase });
+        return;
       }
       const info = await this.critic.inspect(effort);
       signal.throwIfAborted();
@@ -456,11 +457,15 @@ export class CouncilRunner {
     await Promise.all([...this.active.values()].map((w) => w.done));
   }
 
-  private start(id: string, preflightStarted?: number, resumed = false) {
+  private start(id: string, preflightStarted?: number, resumed = false, front = false) {
     if (this.active.has(id)) return;
     const controller = new AbortController();
+    const { slot } = this.options;
+    const drive = (queued: boolean) =>
+      // Time spent waiting for a turn is not time spent reviewing.
+      this.drive(id, controller.signal, resumed, queued ? undefined : preflightStarted);
     const done = Promise.resolve()
-      .then(() => this.drive(id, controller.signal, resumed, preflightStarted))
+      .then(() => slot ? slot.use(id, drive, { signal: controller.signal, front }) : drive(false))
       .finally(() => this.active.delete(id));
     this.active.set(id, { controller, done });
     // On a storage failure leave any claim durable and uncertain. Never repeat it.
@@ -497,6 +502,10 @@ export class CouncilRunner {
       }
       if (capacity(c, stage)) {
         this.append(run, "council_finished", "coordinator", { outcome: "failed" });
+        return;
+      }
+      if (this.options.admitWork?.() === false) {
+        this.append(run, "council_paused", "coordinator", { stage });
         return;
       }
       const role = councilRole(stage);

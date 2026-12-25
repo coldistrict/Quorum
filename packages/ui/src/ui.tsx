@@ -44,6 +44,7 @@ const TERMINAL = new Set(["completed_consensus", "completed_disagreement", "canc
 
 /** One human status for a run, shared by the sidebar, the header, and the live region. */
 export function runStatus(run: RunProjection): { label: string; tone: Tone } {
+  if (run.queued && !run.completedAt && !run.actions.length) return { label: "Waiting its turn", tone: "muted" };
   if (run.council) return {label:councilStatus(run.council),tone:run.state === "waiting_user" ? "attention" :
     !run.completedAt ? "working" : run.council.reason || run.council.final?.concerns.length || run.council.final?.verdicts.some(v=>v.verdict!=="addressed") ? "warn":"ok"};
   if (run.actions.length) return { label: "Needs your input", tone: "attention" };

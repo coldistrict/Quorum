@@ -445,6 +445,8 @@ export interface BudgetProjection {
 }
 
 export interface RunProjection {
+  /** Sent to the interface while a review waits for its turn. Never stored. */
+  queued?: boolean;
   council?: import("./council.ts").CouncilProjection;
   planning?: PlanningProjection;
   runId: string;

@@ -1,3 +1,4 @@
+import type { ReviewSlot } from "./review-slot.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, statSync, mkdirSync } from "node:fs";
 import { dirname, join, extname, isAbsolute, relative, resolve } from "node:path";
@@ -94,6 +95,10 @@ export interface CoordinatorOptions {
     identity: { role: ProviderRole; model: string | null; effort: string | null },
   ) => void;
   environment?: NodeJS.ProcessEnv;
+  /** No execution, adviser or anything but subscription-only planning. */
+  planningOnly?: boolean;
+  /** Present when reviews take turns. */
+  slot?: ReviewSlot;
   resourceState?: () => {
     degraded: boolean;
     serializeAgents: boolean;
@@ -137,7 +142,8 @@ export class Coordinator {
     this.council = new CouncilRunner(store,{
       codexBinary: options.codexBinary, ...(options.environment ? {environment:options.environment}:{}),
       publish:id => options.publish?.(id), admitWork:() => options.resourceState?.().admitHeavyWork ?? true,
-      ...options.planning
+      ...options.planning,
+      ...(options.slot ? { slot: options.slot } : {})
     },options.critic);
     this.recoverPersistedWaits();
   }
@@ -149,6 +155,7 @@ export class Coordinator {
     if (!['planning','execution'].includes(workflow)) throw new Error('INVALID_WORKFLOW');
     if (input.mode && !['fake','preflight_only','real'].includes(input.mode)) throw new Error('INVALID_RUN_MODE');
     if (workflow === 'planning' && input.mode === 'fake') throw new Error('PLANNING_FIXTURE_REQUIRES_INJECTED_PORT');
+    if (this.options.planningOnly && workflow !== 'planning') throw new Error('READ_ONLY_PLANNING_ONLY');
     let planningModels: PlanningModels | undefined;
     if (input.planningModels !== undefined) {
       if (workflow !== 'planning' || !input.planningModels || typeof input.planningModels !== 'object' || Array.isArray(input.planningModels)) throw new Error('INVALID_PLANNING_MODELS');
@@ -377,6 +384,11 @@ export class Coordinator {
     const projection = this.store.projection(runId);
     const card = projection.actions.find((action) => action.id === cardId);
     if (!card) throw new Error("ACTION_CARD_NOT_FOUND");
+    // Saved execution runs can be closed out, never continued.
+    if (this.options.planningOnly && !projection.planning && projection.goal?.workflow !== "council" &&
+        !["Cancel", "Accept disagreement", "Decide"].includes(label)) {
+      throw new Error("READ_ONLY_HISTORY");
+    }
     const suppliedDetails = redactSecrets(String(details ?? "").trim()).slice(
       0,
       12_000,
@@ -575,10 +587,11 @@ export class Coordinator {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.options.slot?.close();
     await Promise.all([this.planningRunner?.close(), this.council.close()]);
   }
   private planner(): PlanningRunner {
-    return this.planningRunner ??= new PlanningRunner(this.store, { codexBinary: this.options.codexBinary, ...(this.options.environment ? { environment: this.options.environment } : {}), publish: id => this.options.publish?.(id), admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true, onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message), ...this.options.planning });
+    return this.planningRunner ??= new PlanningRunner(this.store, { codexBinary: this.options.codexBinary, ...(this.options.environment ? { environment: this.options.environment } : {}), publish: id => this.options.publish?.(id), admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true, resourceReason: () => this.options.resourceState?.().reason ?? null, onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message), ...this.options.planning, ...(this.options.planningOnly ? { subscriptionOnly: true } : {}) });
   }
   private async stopActiveRun(runId: string): Promise<void> {
     for (const [id, wait] of this.pendingInputs) if (wait.runId === runId) { this.pendingInputs.delete(id); wait.resolve({ answers: Object.fromEntries(wait.questions.map(q => [q.id, { answers: ['User cancelled the run. Stop.'] }])) }); }
@@ -679,6 +692,7 @@ export class Coordinator {
 
   retryRealPreflight(runId: string): void {
     if (this.store.projection(runId).goal?.workflow === "council") throw new Error("COUNCIL_REQUIRES_CONSENT");
+    if (this.options.planningOnly && !this.store.projection(runId).planning) throw new Error("READ_ONLY_HISTORY");
     queueMicrotask(() => {
       void this.runReal(runId, true);
     });
@@ -776,20 +790,25 @@ export class Coordinator {
       const saved = this.store.projection(runId);
       if (!saved.goal || saved.goal.workflow === "council" || saved.goal.council || saved.council) return;
       if (saved.planning) {
-        let clean = false;
-        try {
-          await this.planner().run(runId, executeModels);
-          clean = true;
-        } finally {
-          // Consensus is durable before provider cleanup finishes. Preserve the
-          // handoff even on shutdown, but never dispatch on failed cleanup.
-          if (executeModels && !saved.completedAt && saved.goal.autoCouncil) {
-            if (clean && !this.shuttingDown) this.council.beginAutomatic(runId);
-            else this.council.recoverHandoff(runId);
+        const goal = saved.goal;
+        const review = async () => {
+          let clean = false;
+          try {
+            await this.planner().run(runId, executeModels);
+            clean = true;
+          } finally {
+            // Consensus is durable before provider cleanup finishes. Preserve the
+            // handoff even on shutdown, but never dispatch on failed cleanup.
+            if (executeModels && !saved.completedAt && goal.autoCouncil) {
+              if (clean && !this.shuttingDown) this.council.beginAutomatic(runId);
+              else this.council.recoverHandoff(runId);
+            }
           }
-        }
+        };
+        await (this.options.slot ? this.options.slot.use(runId, review) : review());
         return;
       }
+      if (this.options.planningOnly) return;
       const runner = await this.realRunner();
       await runner.run(runId, executeModels);
     } catch (error) {
@@ -997,6 +1016,7 @@ export class Coordinator {
    * available on a terminal run and never on an adviser-disabled run.
    */
   requestAdvisor(runId: string): void {
+    if (this.options.planningOnly) throw new Error("READ_ONLY_PLANNING_ONLY");
     const projection = this.store.projection(runId);
     if (!projection.goal) throw new Error("RUN_NOT_FOUND");
     if (projection.completedAt) throw new Error("RUN_ALREADY_TERMINAL");
