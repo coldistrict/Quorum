@@ -540,7 +540,7 @@ export function createCollabServer(options: CollabServerOptions) {
       if (url.pathname === "/api/ui-state" && options.uiStateFile) {
         sessionFor(request, request.method === "POST");
         if (request.method === "POST") {
-          const state = await readBody(request, 65_536);
+          const state = await readBody(request);
           if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error("INVALID_UI_STATE");
           mkdirSync(dirname(options.uiStateFile), { recursive: true, mode: 0o700 });
           // Like saved reviews, a saved draft never keeps a pasted secret.

@@ -63,8 +63,8 @@ const STOPPED = ["paused", "cancelled", "failed", "preflight_blocked", "billing_
 
 /**
  * What is finished, what is running and what is still to come. Codex and
- * Claude can each have one call running, usually on the same stage; with
- * little memory free they take turns. A clarification restarts drafts and
+ * Claude can each have one call running, usually on the same stage; after a
+ * shortage of memory they take turns. A clarification restarts drafts and
  * reviews, but a posted document is reused for the new reviews.
  */
 export function planningStages(run: RunProjection): { stages: Stage[]; running: RunningCall[]; now: string | null } {

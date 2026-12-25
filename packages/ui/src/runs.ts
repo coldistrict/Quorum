@@ -13,8 +13,6 @@ export function mergeRun(runs: RunProjection[], incoming: RunProjection): RunPro
 /** What the service last said about the Mac it runs on. */
 export interface SystemState {
   degraded: boolean;
-  /** False while no new call may start. */
-  admitHeavyWork?: boolean;
   legacyTasksEnabled: boolean;
   lastSample?: { memoryPressure: "green" | "yellow" | "red" | "unknown" } | null;
 }
@@ -30,7 +28,6 @@ export function pressureNote(system: SystemState, runs: RunProjection[], selecte
     (run.queued || run.waitingForMemory || runStatus(run).tone === "working"));
   if (!affected) return null;
   const low = ["yellow", "red"].includes(system.lastSample?.memoryPressure ?? "");
-  return `Your Mac is ${low ? "low on memory" : "under heavy load"}. ` + (system.admitHeavyWork
-    ? "Codex and Claude take turns until there is room again."
-    : "Steps already running will finish. New ones wait until there is room, then continue by themselves.");
+  return `Your Mac is ${low ? "low on memory" : "under heavy load"}. Steps already running will finish. ` +
+    "New ones wait until there is room, then continue by themselves.";
 }

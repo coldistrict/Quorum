@@ -34,7 +34,7 @@ npm run app:build
 
 **Differences from Duet.** Quorum never uses prepaid credits; it stops at the subscription limit. It runs one review at a time and queues the rest. It does not start execution runs or the adviser, and does not browse legacy tasks. Saved execution runs can be read and cancelled.
 
-**Low memory.** When the Mac starts to run short of memory, Codex and Claude take turns instead of working at the same time. When it is short, a review starts no new call. It continues by itself once memory has stayed normal for 30 seconds, waiting longer (up to 5 minutes) if it keeps pausing without getting further. You can still retry or cancel it. This lasts while Quorum is running; after a quit or restart, press **Retry** or **Resume saved work**.
+**Low memory.** When the Mac is short of memory, a review starts no new call. It continues by itself once memory has stayed normal for 30 seconds, waiting longer (up to 5 minutes) if it keeps pausing without getting further. From then on Codex and Claude take turns for the rest of that review, because one at a time needs less memory than both. You can still retry or cancel it. This lasts while Quorum is running; after a quit or restart, press **Retry** or **Resume saved work**.
 
 **Quitting and recovery.** Closing the window keeps reviews running. Quitting during a review asks first; logging out does not. After a crash or a forced stop, Quorum ends any provider process it can prove it started, sends nothing by itself, and offers to resume from the last saved stage. The interrupted call still counts against the review's allowance.
 

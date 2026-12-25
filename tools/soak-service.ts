@@ -1,12 +1,16 @@
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
+import { readMacMemoryPressure } from "../packages/service/src/resources.ts";
 import { createCollabServer } from "../packages/service/src/server.ts";
 
 const stateDirectory = process.argv[2] ? resolve(process.argv[2]) : null;
 const uiDirectory = process.argv[3] ? resolve(process.argv[3]) : null;
 if (!stateDirectory || !uiDirectory) throw new Error("SOAK_SERVICE_PATHS_REQUIRED");
 
+let degraded = false;
 const app = createCollabServer({
+  // Otherwise the next real reading would end the forced shortage.
+  memoryPressure: async () => (degraded ? "red" : readMacMemoryPressure()),
   stateFile: join(stateDirectory, "events.sqlite"),
   uiDirectory,
 });
@@ -34,6 +38,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
   }
   if (line === "DEGRADE") {
+    degraded = true;
     control({
       type: "degraded",
       state: app.resources.sample({

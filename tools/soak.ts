@@ -86,7 +86,7 @@ try {
     .getByLabel("What should Codex and Claude accomplish together?")
     .fill("Run deterministic fake workers for the resource soak.");
   await page.getByRole("button", { name: "Start collaboration" }).click();
-  await page.getByText("Run deterministic fake workers for the resource soak.").waitFor();
+  await page.getByText("Run deterministic fake workers for the resource soak.").first().waitFor();
 
   const deadline = performance.now() + minutes * 60_000;
   while (performance.now() < deadline) {
@@ -111,7 +111,8 @@ try {
     throw new Error("DEGRADED_MODE_NOT_ENFORCED");
   }
   await page.reload();
-  await page.getByText("Degraded mode is active.").waitFor();
+  // The page speaks of it only while it holds up a review, so ask what it was told.
+  await page.waitForFunction(async () => (await (await fetch("/api/system")).json()).degraded, undefined, { polling: 500 });
 
   const elapsedMs = performance.now() - start;
   const cpuPercent = samples ? cpuPercentTotal / samples : 0;

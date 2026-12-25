@@ -291,6 +291,11 @@ function closePort(entry: ActivePlanning): Promise<void> {
 
 export class PlanningRunner {
   private readonly active = new Map<string, ActivePlanning>();
+  /**
+   * Reviews that ran short of memory since the service started. Two providers
+   * at once would only use it up again, and every pause costs half a minute.
+   */
+  private readonly shortOfMemory = new Set<string>();
   constructor(private readonly store: EventStore, private readonly options: PlanningOptions) {}
   run(runId: string, executeModels = true): Promise<void> {
     const active = this.active.get(runId);
@@ -510,7 +515,7 @@ export class PlanningRunner {
       if (saved) outputs.set(role, saved.output);
       else waiting.push(call);
     }
-    const together = s.goal.resourceMode !== 'serialized' && (this.options.overlap?.() ?? true);
+    const together = s.goal.resourceMode !== 'serialized' && !this.shortOfMemory.has(s.runId) && (this.options.overlap?.() ?? true);
     const group: Group = { context, together, waiting, stopped: false, abort: new AbortController() };
     const start = (call: StageCall) => this.call(s, call, group).then(
       output => { outputs.set(call.role, output); },
@@ -543,6 +548,7 @@ export class PlanningRunner {
    */
   private admit(s: Session, call: StageCall, starting: ProviderRole[], together: boolean): void {
     if (this.options.admitWork && !this.options.admitWork()) {
+      this.shortOfMemory.add(s.runId);
       const why = this.options.resourceReason?.();
       throw new CardStop({ id: `resource_${randomUUID()}`, kind: 'needs_input', title: 'Planning paused for system resources', body: `Memory pressure currently prevents new provider work. Completed work is saved.${why ? ` (${why})` : ''}`, actions: ['Retry collaboration','Cancel'] }, true);
     }

@@ -564,6 +564,25 @@ describe('a Mac that is short of memory', () => {
     await r.finish();
   });
 
+  it('goes on one call at a time after a shortage has held the review', async () => {
+    const r = rig();
+    r.start();
+    const pair = await r.pair();
+    r.resources({ admitHeavyWork: false, degraded: true, serializeAgents: true });
+    for (const call of Object.values(pair)) call.reply();
+    // Both drafts are saved, and nothing new starts.
+    await vi.waitFor(() => expect(r.memory.has(r.id)).toBe(true));
+    expect(r.keys()).toHaveLength(2);
+    r.resources({ admitHeavyWork: true, degraded: false, serializeAgents: false });
+    r.memory.check(true);
+    const first = await r.held('codex');
+    await pause();
+    expect(r.keys().slice(2)).toEqual(['0|cross:codex']);
+    first.reply();
+    (await r.held('claude')).reply();
+    await r.finish();
+  });
+
   it('does not start the second call after the first stops the review', async () => {
     const r = rig({ planning: { overlap: () => false } });
     r.start();

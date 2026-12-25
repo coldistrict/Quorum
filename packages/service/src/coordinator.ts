@@ -623,8 +623,8 @@ export class Coordinator {
       publish: id => this.options.publish?.(id),
       admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true,
       resourceReason: () => this.options.resourceState?.().reason ?? null,
-      // Two providers at once need more memory than one. A Mac that is short of
-      // anything runs them in turn, before new work has to stop altogether.
+      // Two providers at once need more memory than one. They take turns while a
+      // reading is in doubt; a real shortage stops new work altogether.
       overlap: () => { const r = this.options.resourceState?.(); return !r || !(r.degraded || r.serializeAgents); },
       onMemoryPause: (id, cardId) => this.holdPlanning(id, cardId),
       onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message),

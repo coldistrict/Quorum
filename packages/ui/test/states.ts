@@ -355,6 +355,7 @@ check("a review named in the address wins over the saved one, and a reload stays
 });
 
 check("a brief too long to be kept as a draft says so", async ({ page, service, open }) => {
+  // The real limit is a megabyte, which takes long to type.
   service.state.answer = (method, path, body) =>
     method === "POST" && path === "/api/ui-state" && JSON.stringify(body).length > 65_536 ? { status: 400, body: { error: "REQUEST_TOO_LARGE" } } : undefined;
   await open();
