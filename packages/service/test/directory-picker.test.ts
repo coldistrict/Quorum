@@ -14,6 +14,7 @@ describe("native project/workspace directory picker", () => {
     symlinkSync(workspace, alias, "dir");
     const selections: Array<string | null> = [alias, null];
     const app = createCollabServer({
+      memoryPressure: async () => "green",
       stateFile: join(root, "events.sqlite"),
       directoryPicker: async () => selections.shift() ?? null,
     });

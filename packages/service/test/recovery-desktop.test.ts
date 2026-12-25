@@ -48,6 +48,7 @@ describe("a crash at any provider handoff", () => {
     expect(sent).toBe(point === "before" ? at - 1 : bothSent ? at + 1 : at);
 
     const app = createCollabServer({
+      memoryPressure: async () => "green",
       stateFile: join(directory, "collab.sqlite"),
       desktop: true,
       planningOnly: true,
@@ -83,6 +84,7 @@ describe("a crash with a review still waiting", () => {
     await new Promise((done) => child.once("exit", done));
     const log = join(directory, "calls.jsonl");
     const app = createCollabServer({
+      memoryPressure: async () => "green",
       stateFile: join(directory, "collab.sqlite"),
       desktop: true,
       planningOnly: true,

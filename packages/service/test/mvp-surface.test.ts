@@ -357,6 +357,7 @@ describe("F-11 configured legacy browser is session-gated and write-free", () =>
     const before = inventoryTree(legacyRoot);
     mkdirSync(join(root, "state"), { mode: 0o700 });
     const app = createCollabServer({
+      memoryPressure: async () => "green",
       stateFile: join(root, "state", "events.sqlite"),
       legacyTasksRoot: legacyRoot,
     });
@@ -420,6 +421,7 @@ describe("F-11 configured legacy browser is session-gated and write-free", () =>
   it("does not expose the legacy feature when no root is configured", async () => {
     const root = mkdtempSync(join(tmpdir(), "collab-legacy-disabled-"));
     const app = createCollabServer({
+      memoryPressure: async () => "green",
       stateFile: join(root, "events.sqlite"),
     });
     const address = await app.listen();

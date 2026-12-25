@@ -11,6 +11,8 @@ let count = 0;
 const die = () => process.kill(process.pid, "SIGKILL");
 
 const app = createCollabServer({
+  // A busy Mac would hold the review, and this would end without a crash.
+  memoryPressure: async () => "green",
   stateFile: join(directory, "collab.sqlite"),
   desktop: true,
   planningOnly: true,

@@ -16,6 +16,7 @@ afterEach(async () => {
 async function start(extra: Partial<CollabServerOptions> = {}) {
   const directory = mkdtempSync(join(tmpdir(), "quorum-desktop-"));
   const app = createCollabServer({
+    memoryPressure: async () => "green",
     stateFile: join(directory, "collab.sqlite"),
     desktop: true,
     planning: { codexBinary: "/unused", portFactory: () => fixturePort() },
