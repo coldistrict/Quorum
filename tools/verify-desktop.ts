@@ -990,6 +990,62 @@ check("M6 the test copy ends with the test that drives it", async () => {
   }
 });
 
+/** Processor seconds used so far by each process. */
+function processorTime(pids: Record<string, number>): Record<string, number> {
+  const table = execFileSync("/bin/ps", ["-o", "pid=,time=", "-p", Object.values(pids).join(",")], { encoding: "utf8" });
+  const used = new Map(table.trim().split("\n").map((line) => {
+    const [pid, time] = line.trim().split(/\s+/) as [string, string];
+    return [Number(pid), time.split(/[:-]/).reduce((total, part) => total * 60 + Number(part), 0)] as const;
+  }));
+  return Object.fromEntries(Object.entries(pids).map(([name, pid]) => {
+    assert.ok(used.has(pid), `the ${name} process (${pid}) ended during the measurement`);
+    return [name, used.get(pid)!];
+  }));
+}
+
+check("M6 an open window with nothing running costs almost nothing", async () => {
+  const box = sandbox();
+  const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "50" });
+  const showing = (goal: string, state: string) => app.waitFor(
+    `const run = (await (await fetch('/api/runs')).json()).find(r => r.goal.goal === ${JSON.stringify(goal)});
+     return Boolean(run && ${state}) && document.querySelector('.run-header')?.innerText.includes(${JSON.stringify(goal.slice(0, 12))})`, goal);
+  const measure = async (what: string) => {
+    // Let the page settle: saving the draft, fading in, collecting garbage.
+    await pause(6_000);
+    const { processes, servicePID, windowUncovered, active } = await app.state();
+    assert.equal(active, 0);
+    assert.ok(windowUncovered, "the window must be on screen: WebKit draws nothing it can hide. Is the display asleep?");
+    const pids = { app: app.process.pid!, service: servicePID, ...processes };
+    assert.ok(Object.values(pids).every((pid) => pid > 1), "some process is unaccounted for: " + JSON.stringify(pids));
+    const [before, began] = [processorTime(pids), performance.now()];
+    await pause(10_000);
+    const [after, seconds] = [processorTime(pids), (performance.now() - began) / 1000];
+    const percent = Object.fromEntries(Object.keys(pids).map((name) => [name, Math.round(((after[name]! - before[name]!) / seconds) * 1000) / 10]));
+    const total = Object.values(percent).reduce((sum, value) => sum + value, 0);
+    process.stdout.write(`     ${what}: ${total.toFixed(1)}% of a core ${JSON.stringify(percent)}\n`);
+    return { what, total, percent };
+  };
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.send("float");
+    await app.eval(page.typeGoal("A finished review"));
+    await app.eval(page.submit);
+    await showing("A finished review", "run.completedAt");
+    const results = [await measure("a finished review")];
+    await app.eval(`window.dispatchEvent(new CustomEvent('quorum-command', {detail: 'new'})); return true`);
+    await app.waitFor(`return Boolean(document.querySelector('.composer-dialog[open] [name="goal"]'))`, "a new brief");
+    await app.eval(`const box = document.querySelector('.composer-dialog[open] [name="goal"]');
+      box.value = 'Ask me first: about length'; box.dispatchEvent(new Event('input', {bubbles:true})); box.form.requestSubmit(); return true`);
+    await showing("Ask me first: about length", "run.actions.length");
+    results.push(await measure("a review waiting for an answer"));
+    const busy = results.filter((result) => result.total > 2);
+    assert.deepEqual(busy, [], "an idle window should use under 2% of one core in all");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
 export async function finished(app: Driven, goal?: string) {
   await app.waitFor(
     `const runs = await (await fetch('/api/runs')).json();
