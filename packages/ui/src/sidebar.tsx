@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { appName } from "./desktop.ts";
 import { DuetMark, ProjectHistory } from "./projects.tsx";
+import { useStable } from "./render.tsx";
 import type { Theme } from "./theme.ts";
 import { Icon } from "./ui.tsx";
 
@@ -49,6 +50,7 @@ export function Sidebar({
   onTheme: (theme: Theme) => void;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const choose = useStable((id: string) => { onSelect(id); setHistoryOpen(false); });
   return (
     <aside class="sidebar">
       <div class="sidebar-top">
@@ -70,7 +72,7 @@ export function Sidebar({
         {Icon.chevron({ size: 16 })}
       </button>
       <nav id="collaboration-history" class={`run-list${historyOpen ? " run-list-open" : ""}`} aria-labelledby="run-list-heading">
-        <ProjectHistory runs={runs} selectedId={selectedId} onSelect={id => { onSelect(id); setHistoryOpen(false); }} />
+        <ProjectHistory runs={runs} selectedId={selectedId} onSelect={choose} />
       </nav>
       <div class="sidebar-foot">
         <ThemeToggle theme={theme} onChange={onTheme} />

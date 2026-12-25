@@ -3,6 +3,7 @@ import { Copy, Check, FileText } from "lucide-preact";
 import { assessConditions, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { memo } from "./render.tsx";
 import { ROLES, challengeLabel, planningStages, type StageStatus } from "./stages.ts";
 import { councilLabel, Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo } from "./ui.tsx";
 
@@ -26,9 +27,10 @@ function inline(text: string) {
   });
 }
 
-export function Markdown({ text }: { text: string }) {
+/** Parsed again only when the text changes. */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div class="document-markdown">{markdownBlocks(text.split(/\r?\n/), 0)}</div>;
-}
+});
 
 const listMarker = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
 
@@ -243,14 +245,19 @@ function Fact({ label, tone, children }: { label: string; tone: string; children
   );
 }
 
-function Diagnostic({ summary, children }: { summary: ComponentChildren; children: () => ComponentChildren }) {
+/** Folded content, built only while it is open: evidence alone can be 160 KB. */
+function Folded({ summary, class: klass, children }: { summary: ComponentChildren; class: string; children: () => ComponentChildren }) {
   const [open, setOpen] = useState(false);
   return (
-    <details class="diag" onToggle={e => setOpen(e.currentTarget.open)}>
+    <details class={klass} onToggle={e => { if (e.target === e.currentTarget) setOpen(e.currentTarget.open); }}>
       <summary>{summary}</summary>
       {open && children()}
     </details>
   );
+}
+
+function Diagnostic({ summary, children }: { summary: ComponentChildren; children: () => ComponentChildren }) {
+  return <Folded class="diag" summary={summary}>{children}</Folded>;
 }
 
 export function PlanningView({ run, onExport, connected, council }: { council?:ComponentChildren; connected: boolean; run: RunProjection; onExport: () => void }) {
@@ -498,16 +505,15 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
         </p>
       </section>
 
-      <details class="card disclosure">
-        <summary>
+      <Folded class="card disclosure" summary={<>
           <span class="disclosure-title">Evidence and claim support</span>
           <span class="disclosure-hint">
             {p.context.length} source{p.context.length === 1 ? "" : "s"} ·{" "}
             {doc ? `${doc.claims.length} claim${doc.claims.length === 1 ? "" : "s"}` : "no document yet"}
           </span>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 16 })}</span>
-        </summary>
-        <div class="disclosure-body">
+        </>}>
+        {() => <div class="disclosure-body">
           {doc ? (
             <>
               <h3>Claims in this revision</h3>
@@ -537,29 +543,29 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
           <h3>Evidence packet</h3>
           {p.context.length ? (
             p.context.map((e) => (
-              <details key={e.id} class="evidence">
-                <summary>
+              <Folded key={e.id} class="evidence" summary={<>
                   <code>{e.id}</code> {e.source} <span class="badge badge-muted">{e.status}</span>
-                </summary>
-                <pre>{e.content}</pre>
-                <small>Snapshot SHA-256: {e.sha256}</small>
-              </details>
+                </>}>
+                {() => <>
+                  <pre>{e.content}</pre>
+                  <small>Snapshot SHA-256: {e.sha256}</small>
+                </>}
+              </Folded>
             ))
           ) : (
             <p class="doc-empty">No evidence packet was recorded.</p>
           )}
-        </div>
-      </details>
+        </div>}
+      </Folded>
 
-      {!run.council && <details class="card disclosure">
-        <summary>
+      {!run.council && <Folded class="card disclosure" summary={<>
           <span class="disclosure-title">Messages, provider activity, usage, and diagnostics</span>
           <span class="disclosure-hint">
             {attempts} attempt{attempts === 1 ? "" : "s"} · {total.toLocaleString()} reported tokens · {seconds}s
           </span>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 16 })}</span>
-        </summary>
-        <div class="disclosure-body">
+        </>}>
+        {() => <div class="disclosure-body">
           <p>
             {appName} recorded {seconds} seconds of work and {total.toLocaleString()} input, cached input and output
             tokens. Output includes reported reasoning tokens.
@@ -649,8 +655,8 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
               {() => <pre>{JSON.stringify(r, null, 2)}</pre>}
             </Diagnostic>
           ))}
-        </div>
-      </details>}
+        </div>}
+      </Folded>}
     </>
   );
 }
