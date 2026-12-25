@@ -314,6 +314,46 @@ check("the app's menu starts, finds and wakes", async ({ page, service, open }) 
   await expect(page.getByText(/Reconnecting/)).toHaveCount(0);
 });
 
+check("a clicked notice opens its review and keeps the draft; an unknown one is left to the app", async ({ page, service, open }) => {
+  service.state.runs = [finishedRun("run_done", { heavy: false }), waitingRun()];
+  service.state.uiState = { selectedRunId: "run_done" };
+  await open();
+  const title = page.locator("#run-goal-heading");
+  await expect(title).toContainText("Task run_done");
+  /** What the app sees: whether the page took the notice. */
+  const notice = (runId: string) => page.evaluate(
+    `!window.dispatchEvent(new CustomEvent("quorum-open-run", { detail: { runId: "${runId}" }, cancelable: true }))`);
+  await page.getByRole("button", { name: "New collaboration", exact: true }).click();
+  await brief(page).fill("Half a thought");
+  assert.equal(await notice("run_unknown"), false);
+  await expect(page.locator(".composer-dialog[open]")).toHaveCount(1);
+  assert.equal(await notice("run_waiting"), true);
+  await expect(title).toContainText("Choose a practice schedule");
+  await expect(title).toBeFocused();
+  await expect(page.locator(".composer-dialog[open]")).toHaveCount(0);
+  await expect.poll(() => service.state.uiState).toMatchObject({ goal: "Half a thought", selectedRunId: "run_waiting" });
+  await page.getByRole("button", { name: "New collaboration", exact: true }).click();
+  await expect(brief(page)).toHaveValue("Half a thought");
+});
+
+check("a review named in the address wins over the saved one, and a reload stays where it was", async ({ page, service }) => {
+  service.state.runs = [finishedRun("run_done", { heavy: false }), waitingRun(), finishedRun("run_other", { heavy: false })];
+  service.state.uiState = { selectedRunId: "run_done" };
+  const title = page.locator("#run-goal-heading");
+  // The app starts without an address of its own: the last selection returns.
+  await page.goto(service.launchUrl);
+  await expect(title).toContainText("Task run_done");
+  await page.goto(new URL("/?run=run_waiting", service.launchUrl).href);
+  await expect(title).toContainText("Choose a practice schedule");
+  await page.locator(".run-item").nth(2).click();
+  await expect(title).toContainText("Task run_other");
+  await page.reload();
+  await expect(title).toContainText("Task run_other");
+  // A review that is gone falls back to the last one.
+  await page.goto(new URL("/?run=run_gone", service.launchUrl).href);
+  await expect(title).toContainText("Task run_other");
+});
+
 check("a brief too long to be kept as a draft says so", async ({ page, service, open }) => {
   service.state.answer = (method, path, body) =>
     method === "POST" && path === "/api/ui-state" && JSON.stringify(body).length > 65_536 ? { status: 400, body: { error: "REQUEST_TOO_LARGE" } } : undefined;

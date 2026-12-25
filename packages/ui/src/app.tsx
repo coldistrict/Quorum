@@ -203,8 +203,10 @@ export function App() {
     const wanted = drafts.current!.state.selectedRunId;
     const linked = new URLSearchParams(location.search).get("run");
     setSelectedRunId((current) => current ?? (
-      next.find((run) => run.runId === wanted) ??
+      // The address names the review a notice is about. It follows the
+      // selection otherwise, so an ordinary reload stays where it was.
       next.find((run) => run.planning && run.runId === linked) ??
+      next.find((run) => run.runId === wanted) ??
       next.find((run) => run.actions.length > 0) ??
       next.find((run) => !run.completedAt) ??
       next.find((run) => legacyDemo || Boolean(run.planning))
@@ -459,6 +461,20 @@ export function App() {
       focusRun.current = false;
     }
   }
+  // A clicked notice opens its review. Without an answer from this page the app
+  // loads it again with the review in the address.
+  const openNotice = useStable((event: Event) => {
+    const { runId } = (event as CustomEvent<{ runId: string }>).detail;
+    if (!runs.some((run) => run.runId === runId)) return;
+    event.preventDefault();
+    dismissPicker();
+    select(runId);
+  });
+  useEffect(() => {
+    if (!desktop) return;
+    window.addEventListener("quorum-open-run", openNotice);
+    return () => window.removeEventListener("quorum-open-run", openNotice);
+  }, []);
   function continueRun(): void {
     changeProject(selected!.runId, selected!.goal?.projectContext || "");
     setContinueId(selected!.runId);
