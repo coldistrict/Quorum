@@ -10,10 +10,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { CriticPort } from "@collab/contracts";
 import { createCollabServer } from "./server.ts";
+import { DATABASE, StateBlocked, claimState, openDatabase } from "./state.ts";
 
 export interface DesktopConfig {
   type: "start";
   stateDir: string;
+  /** Where the app keeps guards, backups and adoption records. */
+  supportDir: string;
   antigravity?: string | null;
   /** Simulated providers for verification. Never allowed on real history. */
   simulate?: boolean;
@@ -29,7 +32,7 @@ const send = (message: Record<string, unknown>) => void write(JSON.stringify(mes
 
 async function start(config: DesktopConfig) {
   mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
-  const stateDir = realpathSync.native(config.stateDir);
+  let stateDir = realpathSync.native(config.stateDir);
   const here = dirname(fileURLToPath(import.meta.url));
   const pickers = new Map<number, (path: string | null) => void>();
   let requestId = 0;
@@ -42,8 +45,23 @@ async function start(config: DesktopConfig) {
     simulation = { critic: simulatedCritic(options), factory: () => simulatedPort(options) };
   }
 
+  // Nothing below opens the history before it is owned, checked and backed up.
+  const claim = (await claimState({
+    root: stateDir, support: config.supportDir, kind: "desktop", reopen: () => send({ type: "focus" })
+  }))!;
+  stateDir = claim.root;
+  let opened: Awaited<ReturnType<typeof openDatabase>>;
+  try {
+    opened = await openDatabase(claim);
+  } catch (error) {
+    await claim.release();
+    throw error;
+  }
+
   const app = createCollabServer({
-    stateFile: join(stateDir, "collab.sqlite"),
+    stateFile: join(stateDir, DATABASE),
+    database: opened.database,
+    planningOnly: true,
     uiDirectory: resolve(here, "../../ui/dist"),
     desktop: true,
     ...(config.simulate && config.sessionLifetimeMs ? { sessionLifetimeMs: config.sessionLifetimeMs } : {}),
@@ -59,7 +77,14 @@ async function start(config: DesktopConfig) {
         send({ type: "pick-folder", id });
       })
   });
-  const address = await app.listen(0);
+  let address: Awaited<ReturnType<typeof app.listen>>;
+  try {
+    address = await app.listen(0);
+  } catch (error) {
+    await app.close();
+    await claim.release();
+    throw error;
+  }
 
   let active = 0;
   const activity = setInterval(() => {
@@ -84,6 +109,7 @@ async function start(config: DesktopConfig) {
       clearInterval(activity);
       for (const done of pickers.values()) done(null);
       await app.close();
+      await claim.release();
     }
   };
 }
@@ -125,8 +151,13 @@ function main() {
         (error) => {
           const reason = error instanceof Error ? error.message : String(error);
           process.stderr.write(`start failed: ${reason}\n`);
-          send({ type: "blocked", reason });
-          process.exitCode = 1;
+          send({
+            type: "blocked",
+            reason,
+            ...(error instanceof StateBlocked ? { code: error.code, ownerPid: error.ownerPid } : {})
+          });
+          // Let the message leave, then end so the app can try again.
+          write("", () => process.exit(2));
         }
       );
     } else service?.command(message);

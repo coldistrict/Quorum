@@ -6,14 +6,27 @@ import Foundation
 struct Locations {
     let support: URL
     let stateOverride: URL?
+    /// Where Duet keeps its history, offered once for adoption.
+    let duetHistory: URL?
     let simulate: Bool
+    /// True when a test has redirected any storage.
+    let isolated: Bool
 
     static func current(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Locations {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let support = environment["QUORUM_SUPPORT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? folder.appendingPathComponent("Quorum", isDirectory: true)
         let state = environment["QUORUM_STATE_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        return Locations(support: support, stateOverride: state, simulate: environment["QUORUM_SIMULATE"] == "1")
+        #if AUTOMATION
+        // The test copy never looks for real history, only for a fixture.
+        let duet = environment["QUORUM_DUET_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        #else
+        let duet: URL? = folder.appendingPathComponent("Collaboration", isDirectory: true)
+        #endif
+        let isolated = environment["QUORUM_SUPPORT_DIR"] != nil || environment["QUORUM_STATE_DIR"] != nil
+        // An isolated run of the released app leaves Duet's history alone too.
+        return Locations(support: support, stateOverride: state, duetHistory: isolated && state != nil ? nil : duet,
+                         simulate: environment["QUORUM_SIMULATE"] == "1", isolated: isolated)
     }
 }
 
@@ -33,6 +46,10 @@ func after(_ seconds: TimeInterval, _ work: @escaping () -> Void) {
 struct Settings: Codable {
     /// The Gemini runtime the person picked, if not the one beside the app.
     var antigravityPath: String?
+    /// The history folder the person agreed to open.
+    var historyPath: String?
+    /// Set when the person chose not to open Duet's history.
+    var startedEmpty: Bool?
 
     private static func file(_ support: URL) -> URL { support.appendingPathComponent("settings.json") }
 
@@ -43,6 +60,9 @@ struct Settings: Codable {
     }
 
     func save(_ support: URL) throws {
+        // The first choice can come before the service has created this folder.
+        try FileManager.default.createDirectory(
+            at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try JSONEncoder().encode(self).write(to: Settings.file(support), options: .atomic)
     }
 

@@ -48,7 +48,7 @@ export interface Driven {
   output: () => string;
 }
 
-export function launch(box: Sandbox, env: Record<string, string> = {}, app = testApp, wrapper: string[] = []): Driven {
+export function launch(box: Sandbox, env: Record<string, string | undefined> = {}, app = testApp, wrapper: string[] = []): Driven {
   const command = [...wrapper, join(app, "Contents/MacOS/Quorum")];
   const child = spawn(command[0]!, command.slice(1), {
     env: {

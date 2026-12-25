@@ -11,6 +11,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var renewals: [Int: (String?) -> Void] = [:]
     private var renewalID = 0
     private let signIn = SignIn()
+    private lazy var history = History(locations)
+    /// The folder the running service was asked to open.
+    private var openingFolder: URL?
     #if AUTOMATION
     private var automation: Automation?
     #endif
@@ -31,19 +34,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if AUTOMATION
         automation = Automation(window: main, delegate: self)
         #endif
-        startService()
+        openHistory()
+    }
+
+    private func openHistory() {
+        main.showStatus("Opening Quorum…", "Your history will appear in a moment.")
+        history.choose(in: main.window) { [weak self] choice in
+            switch choice {
+            case .folder(let folder):
+                self?.startService(folder)
+            case .missing(let path):
+                self?.offerRecovery("Your history folder is missing", path, allowEmpty: true)
+            }
+        }
+    }
+
+    /// Preserve the original and let the person decide what happens next.
+    private func offerRecovery(_ title: String, _ detail: String, allowEmpty: Bool) {
+        main.showStatus(title, detail)
+        main.show()
+        guard main.window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        var choices = ["Retry", "Use Empty History", "Quit"]
+        if !allowEmpty { choices.remove(at: 1) }
+        choices.forEach { alert.addButton(withTitle: $0) }
+        alert.beginSheetModal(for: main.window) { [weak self] response in
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard choices.indices.contains(index) else { return }
+            switch choices[index] {
+            case "Quit":
+                NSApp.terminate(nil)
+            case let choice:
+                self?.history.emptyForNow = choice == "Use Empty History"
+                after(0.3) { self?.openHistory() }
+            }
+        }
     }
 
     private func otherInstance() -> NSRunningApplication? {
         guard let identifier = Bundle.main.bundleIdentifier else { return nil }
         let own = ProcessInfo.processInfo.processIdentifier
         return NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
-            .first { $0.processIdentifier != own && !$0.isTerminated && locations.stateOverride == nil }
+            .first { $0.processIdentifier != own && !$0.isTerminated && !locations.isolated }
     }
 
     // MARK: Service
 
-    private func startService() {
+    private func startService(_ folder: URL) {
+        openingFolder = folder
         let service = Service()
         self.service = service
         service.onMessage = { [weak self] in self?.receive($0) }
@@ -61,9 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             main.showStatus("Quorum could not start", message)
             return
         }
-        let state = locations.stateOverride
-            ?? locations.support.appendingPathComponent("history", isDirectory: true)
-        var config: [String: Any] = ["type": "start", "stateDir": state.path, "simulate": locations.simulate]
+        var config: [String: Any] = [
+            "type": "start", "stateDir": folder.path, "supportDir": locations.support.path,
+            "simulate": locations.simulate,
+        ]
         if let runtime = Settings.load(locations.support).geminiRuntime(locations.support) {
             config["antigravity"] = runtime
         }
@@ -97,8 +138,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "pick-folder":
             if let id = message["id"] as? Int { pickFolder(id) }
         case "blocked":
-            main.showStatus("Quorum could not open your history",
-                            message["reason"] as? String ?? "The service did not start.")
+            // The service ends itself. Its exit is expected from here on.
+            service = nil
+            offerRecovery("Quorum could not open your history",
+                          message["reason"] as? String ?? "The service did not start.",
+                          allowEmpty: openingFolder?.path != history.emptyStorage.path)
+        case "focus":
+            main.show()
         default:
             break
         }
@@ -220,6 +266,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.show()
     }
 
+    @objc private func chooseHistory() {
+        main.show()
+        history.pick(in: main.window)
+    }
+
     @objc private func chooseGeminiRuntime() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -274,6 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signInItem("Claude", "claude"),
             signInItem("Gemini", "gemini"),
             item("Choose Gemini Runtime…", #selector(chooseGeminiRuntime), "", self),
+            item("Choose History Folder…", #selector(chooseHistory), "", self),
             .separator(),
             item("Hide Quorum", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", nil, [.command, .option]),

@@ -79,6 +79,74 @@ const SYSTEM_ONLY = new Set([
 
 export interface EventStoreOptions {
   crashAt?: "pre_txn" | "post_txn_pre_projection" | "post_projection";
+  /** An already-open connection to `file` whose owner holds it exclusively. */
+  database?: DatabaseSync;
+}
+
+function eventFromRow(row: Record<string, any>): StoredEvent {
+  return {
+    runId: row.run_id,
+    seq: row.seq,
+    id: row.id,
+    idempotencyKey: row.idempotency_key,
+    actor: row.actor,
+    type: row.type,
+    ts: row.ts,
+    payload: JSON.parse(row.payload_json),
+    payloadHash: row.payload_hash,
+    prevHash: row.prev_hash,
+    hash: row.hash,
+  };
+}
+
+export interface ChainSummary {
+  events: number;
+  /** Each run's event count and final hash. */
+  runs: Record<string, { events: number; head: string }>;
+  adviserRows: number;
+}
+
+/**
+ * Checks every hash chain in a database without writing to it, unlike opening an
+ * EventStore. Works on schema v1 and v2.
+ */
+export function inspectChains(db: DatabaseSync): ChainSummary {
+  const summary: ChainSummary = { events: 0, runs: {}, adviserRows: 0 };
+  const has = (table: string) =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));
+  const check = (table: string, fromRow: (row: Record<string, any>) => { hash: string; prevHash: string }) => {
+    const heads: Record<string, { events: number; head: string }> = {};
+    for (const raw of db.prepare(`SELECT * FROM ${table} ORDER BY run_id, seq`).iterate()) {
+      const row = raw as Record<string, any>;
+      const { hash, ...base } = fromRow(row);
+      const run = (heads[row.run_id] ??= { events: 0, head: GENESIS_HASH });
+      if (base.prevHash !== run.head || digest(base) !== hash) {
+        throw new KernelError("INVALID_EVENT", `Hash-chain verification failed in ${table} at seq ${row.seq}`);
+      }
+      run.head = hash;
+      run.events++;
+    }
+    return heads;
+  };
+  if (has("events")) {
+    summary.runs = check("events", eventFromRow);
+    summary.events = Object.values(summary.runs).reduce((total, run) => total + run.events, 0);
+  }
+  if (has("advisor_ledger")) {
+    const adviser = check("advisor_ledger", (row) => ({
+      runId: row.run_id,
+      seq: row.seq,
+      id: row.id,
+      kind: row.kind,
+      wakeId: row.wake_id ?? null,
+      ts: row.ts,
+      payload: JSON.parse(row.payload_json),
+      prevHash: row.prev_hash,
+      hash: row.hash,
+    }));
+    summary.adviserRows = Object.values(adviser).reduce((total, run) => total + run.events, 0);
+  }
+  return summary;
 }
 
 export class EventStore {
@@ -95,7 +163,7 @@ export class EventStore {
     private readonly options: EventStoreOptions = {},
   ) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(file);
+    this.db = options.database ?? new DatabaseSync(file);
     // Version compatibility is checked before any pragma or DDL executes:
     // refusing to open an old or newer database must leave its bytes
     // untouched so the quiesced-WAL, verified-backup migration path sees the
@@ -243,19 +311,7 @@ export class EventStore {
          FROM events WHERE run_id=? ORDER BY seq`,
       )
       .all(runId) as Array<Record<string, any>>;
-    return rows.map((row) => ({
-      runId: row.run_id,
-      seq: row.seq,
-      id: row.id,
-      idempotencyKey: row.idempotency_key,
-      actor: row.actor,
-      type: row.type,
-      ts: row.ts,
-      payload: JSON.parse(row.payload_json),
-      payloadHash: row.payload_hash,
-      prevHash: row.prev_hash,
-      hash: row.hash,
-    }));
+    return rows.map(eventFromRow);
   }
 
   projection(runId: string): RunProjection {

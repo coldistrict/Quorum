@@ -10,9 +10,17 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, constants, existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { spawn } from "node:child_process";
+import {
+  chmodSync, cpSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  rmSync, writeFileSync
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { EventStore } from "../packages/kernel/src/index.ts";
+import { verifyDatabase } from "../packages/service/src/state.ts";
+import { addRun } from "../packages/service/test/state-fixture.ts";
 import { launch, page, productRoot, sandbox, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
 
 export type Check = { name: string; run: () => Promise<void> };
@@ -227,6 +235,152 @@ check("M2 sign-in runs outside the page, after consent, and can be cancelled", a
     assert.throws(() => execFileSync("/usr/bin/pgrep", ["-f", "/bin/sleep 30"]), "the cancelled sign-in kept running");
   } finally {
     await app.quit();
+    box.remove();
+  }
+});
+
+/** A stand-in for Duet's folder, holding one saved review in the old schema. */
+function duetFixture() {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "quorum-state-test-")));
+  const file = join(folder, "collab.sqlite");
+  const store = new EventStore(file);
+  addRun(store, "run_from_duet");
+  store.close();
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE schema_meta SET value='1' WHERE key='version'");
+  db.close();
+  mkdirSync(join(folder, "documents"));
+  writeFileSync(join(folder, "documents", "kept.md"), "kept");
+  return { folder, file, remove: () => rmSync(folder, { recursive: true, force: true }) };
+}
+
+type Sheet = { open: boolean; text: string[]; buttons: string[] };
+async function dialog(app: Driven, wanted: string) {
+  for (let i = 0; i < 150; i++) {
+    const now = await app.send<Sheet>("sheet");
+    if (now.open && now.text.some((line) => line.includes(wanted))) return now;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error("No dialog saying " + wanted);
+}
+const showsSavedReview = `return document.body.innerText.includes('Saved question run_from_duet')`;
+
+check("M3 Duet history is adopted only after consent, backed up, upgraded and remembered", async () => {
+  const box = sandbox();
+  const duet = duetFixture();
+  const env = { QUORUM_STATE_DIR: undefined, QUORUM_DUET_DIR: duet.folder };
+  const started: Driven[] = [];
+  try {
+    let app = launch(box, env);
+    started.push(app);
+    const consent = await dialog(app, "Open your Duet history in Quorum?");
+    assert.deepEqual(consent.buttons.sort(), ["Back Up and Open", "Quit", "Start Empty"]);
+    assert.ok(consent.text.some((line) => line.includes(duet.folder)));
+    assert.equal(verifyDatabase(duet.file).version, 1, "changed before consent");
+    assert.ok(!existsSync(join(box.support, "backups")));
+    await app.send("press", { button: "Back Up and Open" });
+    await app.waitFor(showsSavedReview, "the saved review");
+    await app.quit();
+    assert.equal(verifyDatabase(duet.file).version, 2);
+    const [key] = readdirSync(join(box.support, "backups"));
+    const [stamp] = readdirSync(join(box.support, "backups", key!));
+    const backup = join(box.support, "backups", key!, stamp!);
+    assert.equal(verifyDatabase(join(backup, "collab.sqlite")).version, 1);
+    assert.equal(readFileSync(join(backup, "files/documents/kept.md"), "utf8"), "kept");
+
+    app = launch(box, env);
+    started.push(app);
+    await app.waitFor(showsSavedReview, "the saved review again");
+    assert.equal((await app.send<Sheet>("sheet")).open, false);
+    await app.quit();
+    assert.equal(readdirSync(join(box.support, "backups", key!)).length, 1);
+  } finally {
+    for (const left of started) left.process.kill("SIGKILL");
+    duet.remove();
+    box.remove();
+  }
+});
+
+check("M3 a running Duet is left alone and empty storage is offered", async () => {
+  const box = sandbox();
+  const duet = duetFixture();
+  const env = { QUORUM_STATE_DIR: undefined, QUORUM_DUET_DIR: duet.folder };
+  const db = new DatabaseSync(duet.file);
+  db.exec("UPDATE schema_meta SET value='2' WHERE key='version'");
+  db.close();
+  const older = spawn(
+    process.execPath,
+    ["--import", "tsx", join(productRoot, "packages/service/test/state-holder.ts"), "legacy", duet.folder, box.support],
+    { stdio: ["ignore", "pipe", "inherit"], cwd: productRoot }
+  );
+  let app: Driven | undefined;
+  try {
+    await new Promise((done) => older.stdout.once("data", done));
+    const before = readFileSync(duet.file);
+    app = launch(box, env);
+    await dialog(app, "Open your Duet history");
+    await app.send("press", { button: "Back Up and Open" });
+    const blocked = await dialog(app, "Quorum could not open your history");
+    assert.ok(blocked.text.some((line) => line.includes("probably Duet")), blocked.text.join(" | "));
+    assert.deepEqual(blocked.buttons.sort(), ["Quit", "Retry", "Use Empty History"]);
+    assert.equal(older.exitCode, null, "Duet was stopped");
+    assert.deepEqual(readFileSync(duet.file), before);
+    await app.send("press", { button: "Use Empty History" });
+    await app.waitFor(page.ready, "the composer");
+    assert.equal((await app.eval<any[]>(page.runs)).length, 0);
+    await app.quit();
+
+    older.kill("SIGKILL");
+    await new Promise((done) => older.once("exit", done));
+    app = launch(box, env);
+    await app.waitFor(showsSavedReview, "the history after Duet quit");
+    await app.quit();
+  } finally {
+    older.kill("SIGKILL");
+    app?.process.kill("SIGKILL");
+    duet.remove();
+    box.remove();
+  }
+});
+
+check("M3 Start Empty leaves Duet's history untouched", async () => {
+  const box = sandbox();
+  const duet = duetFixture();
+  const env = { QUORUM_STATE_DIR: undefined, QUORUM_DUET_DIR: duet.folder };
+  try {
+    const before = readFileSync(duet.file);
+    const app = launch(box, env);
+    await dialog(app, "Open your Duet history");
+    await app.send("press", { button: "Start Empty" });
+    await app.waitFor(page.ready, "the composer");
+    assert.equal((await app.eval<any[]>(page.runs)).length, 0);
+    await app.quit();
+    assert.deepEqual(readFileSync(duet.file), before);
+    assert.deepEqual(readdirSync(duet.folder).sort(), ["collab.sqlite", "documents"]);
+  } finally {
+    duet.remove();
+    box.remove();
+  }
+});
+
+check("M3 a second copy finds the history taken and brings the first forward", async () => {
+  const box = sandbox();
+  const first = launch(box);
+  let second: Driven | undefined;
+  try {
+    await first.waitFor(page.ready, "the composer");
+    await first.send("close-window");
+    assert.equal((await first.state()).windowVisible, false);
+    second = launch(box);
+    const blocked = await dialog(second, "Quorum could not open your history");
+    assert.ok(blocked.text.some((line) => line.includes("already using")), blocked.text.join(" | "));
+    for (let i = 0; i < 50 && !(await first.state()).windowVisible; i++) await new Promise((done) => setTimeout(done, 100));
+    assert.equal((await first.state()).windowVisible, true);
+    await second.send("press", { button: "Quit" });
+    assert.equal(await second.exited, 0);
+  } finally {
+    second?.process.kill("SIGKILL");
+    await first.quit();
     box.remove();
   }
 });

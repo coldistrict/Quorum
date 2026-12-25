@@ -19,6 +19,7 @@ import type {
   AgentModelIdentity,
   ProviderRole,
 } from "@collab/contracts";
+import type { DatabaseSync } from "node:sqlite";
 import { EventStore } from "@collab/kernel";
 import {
   exportRun,
@@ -61,6 +62,8 @@ const CSP =
 
 export interface CollabServerOptions {
   stateFile: string;
+  /** The exclusively held connection from `openState`; the server closes it. */
+  database?: DatabaseSync;
   critic?: CriticPort;
   planning?: import("./planning-runner.ts").PlanningOptions;
   uiDirectory?: string;
@@ -90,6 +93,11 @@ export interface CollabServerOptions {
    * origin is accepted, and browser-era cookies are never honoured.
    */
   desktop?: boolean;
+  /**
+   * Read-only planning on subscription allowance only. New execution runs,
+   * adviser requests and every other kind of billing are refused.
+   */
+  planningOnly?: boolean;
   /** The user's installed Gemini runtime, when there is no checkout copy. */
   antigravityBinary?: string;
 }
@@ -137,7 +145,7 @@ export function createCollabServer(options: CollabServerOptions) {
   if (legacyTasksRoot && !statSync(legacyTasksRoot).isDirectory()) {
     throw new Error("LEGACY_ROOT_NOT_DIRECTORY");
   }
-  const store = new EventStore(options.stateFile);
+  const store = new EventStore(options.stateFile, options.database ? { database: options.database } : {});
   // Kept in the schema so the same database still opens in Duet.
   store.db.exec(`
     CREATE TABLE IF NOT EXISTS security_sessions (
