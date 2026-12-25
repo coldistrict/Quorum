@@ -3,6 +3,8 @@
  *
  *   node --import tsx tools/build-app.ts [--automation] [--install]
  *
+ * --install replaces ~/Applications/Quorum.app, and refuses while it is running.
+ *
  * Nothing is downloaded. The Node runtime must already be at the pinned path in
  * pin-manifest.json, and packages come from the locked install.
  */
@@ -33,6 +35,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { installApp, requireNotRunning } from "./install-app.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const automation = process.argv.includes("--automation");
@@ -45,6 +48,22 @@ const run = (command: string, args: string[], cwd = root) =>
   execFileSync(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const step = (message: string) => process.stdout.write(`• ${message}\n`);
+
+const target = join(homedir(), "Applications", "Quorum.app");
+// Said before the build, which would be wasted.
+if (install) requireNotRunning(target);
+
+/** Which source this copy came from, so an installed one can be told apart. */
+function sourceCommit() {
+  try {
+    const commit = run("/usr/bin/git", ["rev-parse", "--short=10", "HEAD"]).trim();
+    const changed = run("/usr/bin/git", ["status", "--porcelain"]).trim();
+    return { commit: commit + (changed ? "+changes" : ""), number: run("/usr/bin/git", ["rev-list", "--count", "HEAD"]).trim() };
+  } catch {
+    return { commit: "unknown", number: "0" };
+  }
+}
+const built = sourceCommit();
 
 const node = join(root, pins.desktopNode.path);
 if (!existsSync(node) || sha256(node) !== pins.desktopNode.sha256) {
@@ -189,7 +208,9 @@ ${plist({
   CFBundlePackageType: text("APPL"),
   CFBundleIconFile: text("AppIcon"),
   CFBundleShortVersionString: text(version),
-  CFBundleVersion: text(version),
+  // macOS wants a number here. The About panel shows the commit.
+  CFBundleVersion: text(built.number),
+  QuorumCommit: text(built.commit),
   CFBundleInfoDictionaryVersion: text("6.0"),
   LSMinimumSystemVersion: text("14.0"),
   LSApplicationCategoryType: text("public.app-category.productivity"),
@@ -212,12 +233,9 @@ audit(bundle);
 rmSync(output, { recursive: true, force: true });
 renameSync(bundle, output);
 rmSync(staging, { recursive: true, force: true });
-step(`Built ${relative(root, output)}`);
+step(`Built ${relative(root, output)} from ${built.commit}`);
 if (install) {
-  const target = join(homedir(), "Applications", "Quorum.app");
-  mkdirSync(dirname(target), { recursive: true });
-  rmSync(target, { recursive: true, force: true });
-  run("/bin/cp", ["-Rc", output, target]);
+  installApp(output, target);
   step(`Installed ${target}`);
   // Copy the person's pinned Gemini runtime beside the app's own files, so the
   // installed app does not depend on this checkout staying where it is.
