@@ -7,6 +7,8 @@ import { chromium, expect } from "@playwright/test";
 import { createCollabServer } from "../packages/service/src/server.ts";
 import { fixturePort } from "../packages/service/test/planning-fixture.ts";
 import { planningStages } from "../packages/ui/src/planning-view.tsx";
+import { matchesSearch } from "../packages/ui/src/projects.tsx";
+import { councilLabel } from "../packages/ui/src/ui.tsx";
 
 const root = mkdtempSync(join(tmpdir(), "collab-ui-regressions-"));
 const evidence = resolve("artifacts/ui-review-2026-09-05");
@@ -206,6 +208,27 @@ try {
   await expect(page.locator(".export-note")).toHaveCount(0);
   await alert.getByRole("button", { name: "Dismiss" }).click();
   await page.unroute("**/export");
+
+  // A stored brief keeps line breaks that the search box cannot hold.
+  const brief = "Plan the wiki move\nKeep old links working";
+  for (const typed of ["plan the wiki move keep old links", "wiki moveKeep old", "Keep  old links"])
+    assert.ok(matchesSearch(brief, typed), typed);
+  assert.ok(!matchesSearch(brief, "wiki links"));
+  // Recorded Council failures use internal step names; the page does not.
+  assert.equal(councilLabel({ reason: "codex · respond:codex · invalid. No further calls." } as any),
+    "Codex’s response to the findings was invalid. No further calls.");
+
+  // History works from the keyboard: into the list, along it and back out.
+  const search = page.getByLabel("Search projects and tasks");
+  await search.fill("review");
+  await search.press("ArrowDown");
+  await expect(page.locator(".run-item").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".run-item").nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.locator(".run-item").first()).toBeFocused();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
 
   // Exercise the mobile history disclosure and verify selection collapses it.
   await page.setViewportSize({ width: 390, height: 844 });

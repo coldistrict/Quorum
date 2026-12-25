@@ -1,4 +1,4 @@
-import { appName } from "./desktop.ts";
+import { appName, desktop } from "./desktop.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   ArrowRight,
@@ -270,8 +270,35 @@ export function HowItWorks() {
   );
 }
 
+const SHORTCUTS: Array<[string, string]> = desktop
+  ? [
+      ["⌘ N", "New collaboration"],
+      ["⌘ Return", "Start it, or send your answer"],
+      ["⌘ F", "Search history"],
+      ["↑ ↓", "Move between tasks in history"],
+      ["⌘ E", "Export the open task"],
+      ["⌘ + / ⌘ − / ⌘ 0", "Zoom in, out or back to actual size"],
+      ["Esc", "Close a window like this one"],
+    ]
+  : [
+      ["⌘ / Ctrl + Enter", "Start a collaboration, or send your answer"],
+      ["↑ ↓", "Move between tasks in history"],
+      ["Esc", "Close a window like this one"],
+    ];
+
 export function Guide() {
   const dialog = useRef<HTMLDialogElement>(null);
+  // The app's Help menu opens the same guide.
+  useEffect(() => {
+    const open = (event: Event) => {
+      // Leave another open window, such as the composer, where it is.
+      if ((event as CustomEvent<string>).detail === "guide" && !document.querySelector("dialog[open]")) {
+        dialog.current?.showModal();
+      }
+    };
+    window.addEventListener("quorum-command", open);
+    return () => window.removeEventListener("quorum-command", open);
+  }, []);
   return (
     <>
       <button
@@ -347,10 +374,21 @@ export function Guide() {
               <MessageSquarePlus size={17} /> Pick up where you left off
             </h3>
             <p>
-              <strong>Continue in project</strong> lets you include the previous answer with a new brief. {appName}
+              <strong>Continue in project</strong> lets you include the previous answer with a new brief. {appName}{" "}
               archives individual Codex stages by default. Open a saved call in Codex or Claude Desktop from{" "}
               <strong>Call history</strong>.
             </p>
+          </section>
+          <section>
+            <h3>Keyboard</h3>
+            <dl class="shortcuts">
+              {SHORTCUTS.map(([keys, action]) => (
+                <div key={keys}>
+                  <dt><kbd>{keys}</kbd></dt>
+                  <dd>{action}</dd>
+                </div>
+              ))}
+            </dl>
           </section>
         </div>
       </dialog>

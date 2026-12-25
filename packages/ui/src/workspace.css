@@ -209,14 +209,14 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
   .study { grid-template-columns: minmax(0,1fr) 15.5rem; }
   .reading-pane .doc-sections,.reading-pane .reviews { grid-template-columns: minmax(0,1fr); }
 }
-@media (min-width: 901px) and (max-width: 1060px), (max-width: 780px) {
+@media (min-width: 701px) and (max-width: 1060px), (max-width: 780px) {
   .study { display:flex; flex-direction:column; }
   .reading-pane, .activity-rail { width:100%; position:static; }
   .study:has(.timeline-history) .activity-rail { order:2; }
   .activity-card .timeline { display:flex; flex-wrap: wrap; }
   .call-log { max-height: 12.2rem; }
 }
-@media (max-width: 900px) {
+@media (max-width: 700px) {
   .app .sidebar-top { padding: .8rem 1rem; gap:.72rem; }
   .brand-text h1 { font-size: 1.2rem; }
   .duet-mark { width: 33px; }
@@ -283,7 +283,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .guide h3 { display:flex; gap:.6rem; align-items:center; font-size:.99rem; }
 .guide h3 svg { color:var(--accent-strong); flex-shrink:0; }
 .guide p { color:var(--text-2); font-size:.88rem; line-height:1.58; margin:.45rem 0 0; }
-@media(max-width:900px) {
+@media(max-width:700px) {
   .app .sidebar { display:grid; grid-template-columns:minmax(0,1fr) auto; row-gap:0; }
   .app .sidebar-top, .sidebar .run-list { grid-column:1/-1; }
   .sidebar .history-toggle { grid-row:2; grid-column:1; margin:0 .5rem .75rem 1rem; min-height:38px; gap:.3rem; }
@@ -297,17 +297,71 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
   .guide-link { padding:.4rem; }
   .workspace-bar { gap:.4rem; }
 }
-@media(min-width:901px) and (max-height:850px) {
+@media(min-width:701px) and (max-height:850px) {
   .workspace-bar { min-height:54px; }
   .main-inner { gap:.85rem; }
   .weave { width:10.85rem; height:3.8rem; }
   .brief-heading { padding-bottom:.95rem; }
   .brief-heading h2 { font-size:2rem; margin:0 0 .35rem; }
   .hero .composer { gap:.8rem; padding:1.1rem 1.35rem; }
-  .goal-field textarea { min-height:5rem; height:5rem; }
+  .goal-field textarea { min-height:5rem; }
 }
 
 .workspace-field #workspace-help { order:1; }
+
+/* A narrow window that keeps its sidebar. */
+@media (min-width: 701px) and (max-width: 900px) {
+  .app { --sidebar-w: 14rem; }
+  .main { padding: 0 1rem 2rem; }
+  .run-title { flex-basis: 100%; }
+  .breadcrumb > span:first-of-type, .breadcrumb > svg:nth-of-type(2) { display:none; }
+  .guide-link span { display:none; }
+  .segmented button span { display:none; }
+}
+
+/* The composer fits itself to its own width, in the page or in a dialog. */
+.composer { container-type: inline-size; }
+@container (max-width: 36rem) {
+  .workspace-field:has(.project-picker),.model-pair { grid-template-columns: minmax(0,1fr); }
+}
+
+/* Start stays in reach however long the settings above it grow. */
+.hero .composer, .composer-dialog .composer { --edge-x: 0px; --edge-y: 0px; }
+.hero .composer { --edge-x: clamp(1.2rem,2vw,1.65rem); --edge-y: clamp(1.2rem,2vw,1.65rem); }
+.composer-footer { position: sticky; bottom: 0; z-index: 3; background: var(--surface); border-top: 1px solid var(--line);
+  padding: .7rem var(--edge-x) max(.7rem, var(--edge-y)); margin: 0 calc(-1 * var(--edge-x)) calc(-1 * var(--edge-y));
+  border-radius: 0 0 17px 17px; }
+.composer-dialog .composer-footer { bottom: -1.5rem; margin-bottom: -1.5rem; padding-bottom: 1.1rem; border-radius: 0; }
+/* Keyboard focus must not land underneath it. */
+html:has(.hero .composer) { scroll-padding-bottom: 6.5rem; }
+.composer-dialog .dialog-panel { scroll-padding-bottom: 6.5rem; }
+.goal-field textarea { max-height: 40vh; }
+@media (max-height: 420px) { .composer-footer { position: static; } }
+/* In the Mac window the footer stays one row, so it costs little height. */
+@media (min-width: 521px) and (max-width: 720px) {
+  .composer-footer { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .composer-footer .composer-footnote { flex: 1 1 10rem; }
+  .composer-footer .btn { width: auto; }
+}
+
+/* A short window gives its height to the work rather than the decoration. */
+@media (max-height: 700px) {
+  .weave { display: none; }
+  .brief-heading { padding-bottom: .8rem; }
+  .brief-heading h2 { font-size: 1.55rem; margin: .5rem 0 .25rem; }
+}
+
+/* The brief: its first line as the title, the rest as text with its own line breaks. */
+.run-header h2 { white-space: pre-wrap; font: 450 .92rem/1.55 var(--font-sans); letter-spacing: 0; color: var(--text-2); }
+.brief-title { font-family: var(--display); font-size: clamp(1.25rem,1.8vw,1.55rem); font-weight: 745; line-height: 1.3; letter-spacing: -.028em; color: var(--text); }
+.brief-long .brief-title { font-size: 1.1rem; font-weight: 700; letter-spacing: -.015em; line-height: 1.4; }
+.run-item-council { font-size: .71rem; color: var(--text-2); }
+
+.shortcuts { margin: .55rem 0 0; display: grid; gap: .4rem; font-size: .84rem; }
+.shortcuts div { display: grid; grid-template-columns: minmax(8.5rem, max-content) minmax(0,1fr); gap: .8rem; align-items: baseline; }
+.shortcuts dt { margin: 0; }
+.shortcuts dd { margin: 0; color: var(--text-2); }
+.shortcuts kbd { font: 600 .76rem var(--font-sans); background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 5px; padding: .08rem .4rem; }
 
 /* Council shares the reading pane and the activity column with Deep. */
 .council { min-width:0; overflow-wrap:anywhere; font-size:.88rem; line-height:1.55; }
@@ -328,6 +382,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .council fieldset { min-width:0; margin:.8rem 0 0; padding:.8rem; border-radius:10px; border:1px solid var(--line-2); }
 .council legend, .council summary { font-weight:620; }
 .council summary { cursor:pointer; padding:.55rem 0; }
+.council summary .disclosure-chevron { display:inline-flex; vertical-align:-.12em; margin-right:.35rem; }
 .council-actions { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; }
 .council-compare { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); }
 .council .btn { white-space:normal; margin:.3rem .4rem .3rem 0; }

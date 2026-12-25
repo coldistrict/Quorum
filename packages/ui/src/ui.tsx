@@ -1,6 +1,6 @@
 import { CodeXml, Asterisk } from "lucide-preact";
 import type { ComponentChildren } from "preact";
-import { councilStatus, COMPOSER_CLAUDE_MODEL, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { councilStatus, COMPOSER_CLAUDE_MODEL, type CouncilProjection, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
 
 /** Shared presentational primitives. Nothing here talks to the network. */
 
@@ -38,6 +38,35 @@ export function ReportedSettings({ identity }: { identity: PlanningCallIdentity 
   return <>Provider reported · <code>{info.model}</code> · {info.effort ? effortLabel(info.effort) + " effort" : "Effort unreported"}</>;
 }
 
+/** A brief can run to several lines. The first one serves as its title. */
+export function firstLine(text: string): string {
+  return text.trim().split(/\r?\n/, 1)[0]!.trim();
+}
+
+const COUNCIL_AGENT: Record<string, string> = { ...PROVIDER_NAME, gemini: "Gemini" };
+const COUNCIL_ENDING: Record<string, string> = {
+  invalid: "was invalid", interrupted: "was interrupted", timeout: "timed out", failed: "failed",
+};
+
+function councilStep(stage: string): string {
+  const [name = "", role = ""] = stage.split(":");
+  const who = COUNCIL_AGENT[role] ?? role;
+  if (name === "critique") return "Gemini’s critique";
+  if (name === "final") return "Gemini’s final check";
+  if (name === "reconcile") return "Codex’s combined response";
+  if (name === "respond") return `${who}’s response to the findings`;
+  if (name === "confirm") return `${who}’s check of the response`;
+  return `The ${stage} step`;
+}
+
+/** The recorded Council status, with its internal step names put into words. */
+export function councilLabel(council: CouncilProjection): string {
+  return councilStatus(council)
+    .replace(/^(codex|claude|gemini) · (\S+) · (\w+)\./, (_, _role, stage: string, status: string) =>
+      `${councilStep(stage)} ${COUNCIL_ENDING[status] ?? status}.`)
+    .replace(/^(codex|claude|gemini) blocked\./, (_, role: string) => `${COUNCIL_AGENT[role]} is blocked.`);
+}
+
 export type Tone = "working" | "attention" | "ok" | "warn" | "bad" | "muted" | "accent";
 
 const TERMINAL = new Set(["completed_consensus", "completed_disagreement", "cancelled", "failed"]);
@@ -45,7 +74,7 @@ const TERMINAL = new Set(["completed_consensus", "completed_disagreement", "canc
 /** One human status for a run, shared by the sidebar, the header, and the live region. */
 export function runStatus(run: RunProjection): { label: string; tone: Tone } {
   if (run.queued && !run.completedAt && !run.actions.length) return { label: "Waiting its turn", tone: "muted" };
-  if (run.council) return {label:councilStatus(run.council),tone:run.state === "waiting_user" ? "attention" :
+  if (run.council) return {label:councilLabel(run.council),tone:run.state === "waiting_user" ? "attention" :
     !run.completedAt ? "working" : run.council.reason || run.council.final?.concerns.length || run.council.final?.verdicts.some(v=>v.verdict!=="addressed") ? "warn":"ok"};
   if (run.actions.length) return { label: "Needs your input", tone: "attention" };
   if (run.completedAt || TERMINAL.has(run.state)) {

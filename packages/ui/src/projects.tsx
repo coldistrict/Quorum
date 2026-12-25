@@ -13,7 +13,7 @@ import {
   Search,
   X,
 } from "lucide-preact";
-import { relativeTime, runStatus } from "./ui.tsx";
+import { firstLine, relativeTime, runStatus } from "./ui.tsx";
 
 export function projectLabel(path: string) {
   return path.split("/").filter(Boolean).at(-1) || "/";
@@ -23,7 +23,19 @@ export function projectName(run: RunProjection) {
   if (goal?.projectName) return goal.projectName;
   if (goal?.projectContext || !run.planning)
     return projectLabel(goal?.projectContext || goal?.workspace || "/");
-  return run.planning.documents.at(-1)?.title || goal?.goal.slice(0, 56) || "Saved project";
+  return run.planning.documents.at(-1)?.title || firstLine(goal?.goal ?? "").slice(0, 56) || "Saved project";
+}
+
+const spaced = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * A brief keeps its line breaks, but the search box cannot hold them. Typing
+ * turns a break into a space, while some pastes drop it, so accept both.
+ */
+export function matchesSearch(value: string | undefined | null | false, search: string): boolean {
+  if (!value) return false;
+  const query = spaced(search);
+  return spaced(value).includes(query) || value.replace(/[\r\n]+/g, "").toLowerCase().includes(query);
 }
 
 export function byProject(runs: RunProjection[]) {
@@ -60,6 +72,17 @@ function hasGeminiSession(run: RunProjection) {
   return run.council?.attempts.some((attempt) => attempt.role === "gemini");
 }
 
+/** Up and Down step through the listed tasks, as in other Mac sidebars. */
+function moveBetweenTasks(event: KeyboardEvent) {
+  if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || event.metaKey || event.altKey) return;
+  const list = event.currentTarget as HTMLElement;
+  const tasks = [...list.querySelectorAll<HTMLButtonElement>(".run-item")];
+  const at = tasks.indexOf(event.target as HTMLButtonElement);
+  if (at < 0) return;
+  event.preventDefault();
+  tasks[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+}
+
 export function ProjectHistory({
   runs,
   selectedId,
@@ -80,7 +103,7 @@ export function ProjectHistory({
   const attention = (run:RunProjection) => run.actions.length > 0 || (run.council && run.state === "waiting_user");
   const needsInput = runs.filter(attention).length;
   const groups = useMemo(() => {
-    const query = search.trim().toLowerCase();
+    const query = search.trim();
     return byProject(
       runs.filter(
         (run) =>
@@ -95,7 +118,7 @@ export function ProjectHistory({
               run.goal?.goal,
               run.goal?.workspace,
               run.planning?.documents.at(-1)?.title,
-            ].some((value) => value?.toLowerCase().includes(query))),
+            ].some((value) => matchesSearch(value, query))),
       ),
     );
   }, [runs, search, inbox, gemini]);
@@ -110,6 +133,18 @@ export function ProjectHistory({
             placeholder="Search projects and tasks"
             value={search}
             onInput={(event) => setSearch(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && search) {
+                event.preventDefault();
+                setSearch("");
+              } else if (event.key === "ArrowDown" || event.key === "Enter") {
+                const first = event.currentTarget.closest("nav")?.querySelector<HTMLButtonElement>(".run-item");
+                if (!first) return;
+                event.preventDefault();
+                if (event.key === "Enter") first.click();
+                else first.focus();
+              }
+            }}
           />
           {search && (
             <button type="button" aria-label="Clear search" onClick={() => setSearch("")}>
@@ -131,7 +166,7 @@ export function ProjectHistory({
       <h2 id="run-list-heading">
         {inbox ? "Needs attention" : gemini ? "By project" : "Projects"} <span>{groups.length}</span>
       </h2>
-      <div class="project-groups">
+      <div class="project-groups" onKeyDown={moveBetweenTasks}>
         {groups.length === 0 && (
           <div class="no-projects">
             {inbox ? <Check size={23} /> : <Files size={24} />}
@@ -207,10 +242,10 @@ export function ProjectHistory({
                               {" · "}{new Date(run.goal!.createdAt).toLocaleDateString()}
                             </span>}
                             <span class="run-item-goal">
-                              {run.council && !gemini && "Council · v"+run.planning!.documents[0]!.number+" · Both approved · "+(run.goal?.completionEvidence.length ? "Requirements met":"No requirements")+" · "}
-                              {run.goal?.goal ?? run.runId}
+                              {firstLine(run.goal?.goal ?? "") || run.runId}
                             </span>
-                            {gemini && <small>
+                            {run.council && <small class="run-item-council">
+                              {!gemini && "Council · "}
                               v{run.planning!.documents[0]!.number} · Both approved · {run.goal?.completionEvidence.length ? "Requirements met" : "No requirements"}
                             </small>}
                             <span class="run-item-meta">

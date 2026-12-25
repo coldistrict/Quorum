@@ -114,6 +114,13 @@ final class Automation {
             reply(["id": id, "result": true])
         case "state":
             reply(["id": id, "result": delegate.automationState])
+        case "menu":
+            // Chooses a menu item as a click would, by "Menu/Item" title.
+            let path = (message["item"] as? String ?? "").split(separator: "/").map(String.init)
+            let menu = path.count == 2 ? NSApp.mainMenu?.items.first { $0.submenu?.title == path[0] }?.submenu : nil
+            let index = menu.map { $0.indexOfItem(withTitle: path[1]) } ?? -1
+            if index >= 0 { menu?.performActionForItem(at: index) }
+            reply(["id": id, "result": index >= 0 ? ["zoom": Double(window.webView.pageZoom)] : NSNull()])
         case "close-window":
             window.window.performClose(nil)
             reply(["id": id, "result": true])
