@@ -117,6 +117,32 @@ function primaryRequest(run: RunProjection, attempt: CouncilAttempt, signal: Abo
   };
 }
 
+const CLEANUP_MS = 3_000;
+/** Waits for work to end in any way, but no longer than this. */
+async function ended(work: Promise<unknown>, ms: number) {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work.catch(() => {}), new Promise((done) => { timer = setTimeout(done, ms); })]);
+  clearTimeout(timer);
+}
+
+/** A readiness check can take 30 seconds, sends nothing and can't be interrupted. */
+async function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let leave = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    leave = () => reject(signal.reason);
+    signal.addEventListener("abort", leave, { once: true });
+    if (signal.aborted) leave();
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } catch (error) {
+    if (signal.aborted) await ended(work, CLEANUP_MS);
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", leave);
+  }
+}
+
 const empty = { identity: null, usage: null, usageComplete: false, output: null };
 type Work = { controller: AbortController; done: Promise<void> };
 type Preview = { target: string; seq: number; packet: CouncilPreview };
@@ -213,7 +239,7 @@ export class CouncilRunner {
     };
     signal.addEventListener("abort", leave, { once: true });
     try {
-      return await shared.result;
+      return await unlessAborted(shared.result, signal);
     } finally {
       signal.removeEventListener("abort", leave);
       leave();
@@ -238,7 +264,7 @@ export class CouncilRunner {
         if (!this.holdForMemory(run.runId, resumed)) this.append(run, "council_paused", "coordinator", { stage: phase });
         return;
       }
-      const info = await this.critic.inspect(effort);
+      const info = await unlessAborted(this.critic.inspect(effort), signal);
       signal.throwIfAborted();
       // Persist only known policy failures. Provider and process text stays out of history.
       if (info.blockers.length) {
@@ -278,7 +304,7 @@ export class CouncilRunner {
         // The fixed synthetic exercise has its own timeout and accounting.
         started += Date.now() - beforeTest;
         issue = "readiness";
-        check((await this.ready(effort)) === info.fingerprint);
+        check((await unlessAborted(this.ready(effort), signal)) === info.fingerprint);
       } else check(info.synthetic?.passed && info.synthetic.model === packet.model);
       check(Date.now() - started < ATTEMPT_MS && (this.options.memory || this.options.admitWork?.() !== false));
     } catch {
@@ -613,9 +639,10 @@ export class CouncilRunner {
         if (typeof raw !== "string") return raw;
         return councilJson(raw, 384 * 1024);
       };
+      const work = invoke();
       try {
         const output = await Promise.race([
-          invoke(),
+          work,
           new Promise<never>((_, reject) => {
             signal.addEventListener("abort", () => reject(new Error("Interrupted")), { once: true });
           })
@@ -651,6 +678,9 @@ export class CouncilRunner {
         });
       } finally {
         await port?.close();
+        // An interrupted call still has a process to end and a private folder to
+        // remove. Quitting before that would leave the folder behind.
+        await ended(work, CLEANUP_MS);
       }
     }
   }

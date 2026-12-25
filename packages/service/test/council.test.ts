@@ -897,6 +897,59 @@ it("accepts only a versioned Deep opt-in for real planning", async () => {
   expect(f.sent).toHaveLength(0);
 });
 
+it("does not hold up quitting for a readiness check that can't be interrupted", async () => {
+  let checking = false;
+  const f = await setup(
+    {},
+    {},
+    {
+      effort: "high",
+      critic: (port) => ({
+        ...port,
+        inspect() {
+          checking = true;
+          return new Promise(() => {});
+        }
+      })
+    }
+  );
+  await vi.waitFor(() => expect(checking).toBe(true));
+  const asked = Date.now();
+  await f.runner.close();
+  expect(Date.now() - asked).toBeLessThan(4_000);
+  expect(f.runner.activeCount).toBe(0);
+  expect(f.sent).toHaveLength(0);
+});
+
+it("lets an interrupted Gemini call remove its private folder before the app quits", async () => {
+  let removed = false;
+  let calling = false;
+  const f = await setup(
+    {},
+    {},
+    {
+      effort: "high",
+      critic: (port) => ({
+        ...port,
+        call(_packet, _id, signal) {
+          calling = true;
+          return new Promise((_, reject) =>
+            signal.addEventListener("abort", () =>
+              setTimeout(() => {
+                removed = true;
+                reject(new Error("closed"));
+              }, 50)
+            )
+          );
+        }
+      })
+    }
+  );
+  await vi.waitFor(() => expect(calling).toBe(true));
+  await f.runner.close();
+  expect(removed).toBe(true);
+});
+
 it("does not launch a second automatic connection check on restart in preflight", async () => {
   let starts = 0;
   const f = await setup(

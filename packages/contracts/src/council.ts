@@ -218,10 +218,10 @@ export const GEMINI_GATES = {
   catalog: "Exact Gemini Neon selection is unavailable.",
   quota: "Positive Gemini weekly and five-hour allowance is unverified.",
   subscription: "The active Antigravity session has not confirmed Google AI Pro.",
-  noCredits: "Duet could not verify that AI credit overages are off for this session.",
+  noCredits: "Could not verify that AI credit overages are off for this session.",
   isolation:
     "No proof of an empty agent context without prior history, global instructions, hooks, plugins or external tools.",
-  deny: "The private Antigravity session did not load Duet’s required tool restrictions.",
+  deny: "The private Antigravity session did not load the required tool restrictions.",
   privacy: "Prompt logging and telemetry isolation are unverified."
 };
 export interface CriticReadiness {
