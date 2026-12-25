@@ -869,6 +869,7 @@ check("M6 someone away from the window hears once that a review needs them, fini
     await until(async () => (await app.state()).windowVisible, "the window");
     await pause(1_000);
     assert.deepEqual(await app.eval(`return [window.sameOne, window.askedFor]`), [true, wanted], "the page took the event, so it stays");
+    await app.eval(`addEventListener('quorum-open-run', (event) => event.stopImmediatePropagation(), { capture: true }); return true`);
     await app.send("close-window");
     await app.send("notice", { runId: wanted });
     await app.waitFor(`return performance.getEntriesByType('navigation')[0].name.includes("/?run=" + ${JSON.stringify(wanted)})
@@ -1047,7 +1048,8 @@ check("M6 the Mac stays awake for a review that is working, and for nothing else
     syncBuiltinESMExports();
   `);
   const env = { QUORUM_SERVICE_PRELOAD: preload, QUORUM_SIMULATE_DELAY_MS: "1500" };
-  let app = launch(box, env);
+  // Memory is read every five seconds. The review must not be over by then.
+  let app = launch(box, { ...env, QUORUM_SIMULATE_DELAY_MS: "3500" });
   const begin = async (goal: string) => {
     await app.waitFor(page.ready, "the composer");
     await app.eval(page.typeGoal(goal));
