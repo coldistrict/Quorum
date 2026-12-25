@@ -28,9 +28,11 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs";
+import { builtinModules } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const automation = process.argv.includes("--automation");
@@ -97,6 +99,13 @@ function locate(from: string, name: string): string | null {
     base = cut >= 0 ? base.slice(0, cut) : "";
   }
 }
+// The Agent SDK's entry file is one self-contained bundle. Its peer packages
+// (about 25 MB) serve its type declarations and other entry points, so they are
+// not shipped. That is checked here, and the built service is loaded below.
+const agentSdk = "@anthropic-ai/claude-agent-sdk";
+const sdkImports = ts.preProcessFile(readFileSync(join(root, "node_modules", agentSdk, "sdk.mjs"), "utf8"), true, true).importedFiles;
+const needed = sdkImports.map((file) => file.fileName).filter((name) => !builtinModules.includes(name.replace(/^node:/, "")));
+if (needed.length) throw new Error(`The Agent SDK now needs ${[...new Set(needed)].join(", ")}; ship its peer packages`);
 const closure = new Set<string>();
 const queue: Array<[string, string]> = workspaces.flatMap((name) =>
   Object.keys(lock[`packages/${name}`]?.dependencies ?? {})
@@ -117,7 +126,8 @@ while (queue.length) {
   if (closure.has(key)) continue;
   closure.add(key);
   const entry = lock[key];
-  for (const next of Object.keys({ ...entry.dependencies, ...entry.peerDependencies, ...entry.optionalDependencies })) {
+  const peers = key.endsWith(`node_modules/${agentSdk}`) ? {} : entry.peerDependencies;
+  for (const next of Object.keys({ ...entry.dependencies, ...peers, ...entry.optionalDependencies })) {
     queue.push([key, next]);
   }
 }
@@ -134,6 +144,8 @@ for (const key of [...closure].sort()) {
 
 step("Adding the Node runtime");
 copyFileSync(node, join(resources, "runtime/node"), constants.COPYFILE_FICLONE);
+// Fails the build if anything the service imports was left out.
+run(join(resources, "runtime/node"), ["--input-type=module", "-e", 'await import("./packages/service/src/server.js")'], app);
 const licence = join(dirname(dirname(node)), "LICENSE");
 if (existsSync(licence)) copyFileSync(licence, join(resources, "runtime/NODE-LICENSE"));
 

@@ -17,7 +17,7 @@ import {
 import { canonicalJson, digest, newId, sha256 } from "./canonical.ts";
 import { KernelError } from "./errors.ts";
 import { councilOrigin } from "./council.ts";
-import { applyEvent, replay } from "./projection.ts";
+import { applyEvent, replay, replayOwned } from "./projection.ts";
 import { draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
 import type { UsageRecord } from "./overhead.ts";
 
@@ -351,8 +351,10 @@ export class EventStore {
           `Idempotency key ${command.idempotencyKey} was reused with a different command`,
         );
       }
-      return this.events(command.runId).find(
-        (event) => event.idempotencyKey === command.idempotencyKey,
+      return eventFromRow(
+        this.db
+          .prepare("SELECT * FROM events WHERE run_id=? AND idempotency_key=?")
+          .get(command.runId, command.idempotencyKey) as Record<string, any>,
       ) as StoredEvent<T>;
     }
 
@@ -360,7 +362,10 @@ export class EventStore {
     this.validate(command, current);
     if (this.options.crashAt === "pre_txn") throw new Error("CRASH_INJECTED:pre_txn");
 
-    const previous = this.events(command.runId).at(-1);
+    // Only the newest event is needed to extend the chain.
+    const previous = this.db
+      .prepare("SELECT seq, hash FROM events WHERE run_id=? ORDER BY seq DESC LIMIT 1")
+      .get(command.runId) as { seq: number; hash: string } | undefined;
     const seq = (previous?.seq ?? 0) + 1;
     if (command.expectedSeq !== undefined && command.expectedSeq !== (previous?.seq ?? 0)) {
       throw new KernelError("STALE_SEQUENCE", "Expected sequence does not match the event log", {
@@ -434,7 +439,13 @@ export class EventStore {
     if (this.options.crashAt === "post_txn_pre_projection") {
       throw new Error("CRASH_INJECTED:post_txn_pre_projection");
     }
-    this.rebuildProjection(command.runId);
+    // The saved projection covers every earlier event, so add just this one, as
+    // it was stored. Replay the run if the saved projection is behind.
+    if (current.seq === seq - 1) {
+      this.saveProjection(replayOwned(command.runId, [{ ...event, payload: JSON.parse(payloadJson) }], current));
+    } else {
+      this.rebuildProjection(command.runId);
+    }
     if (this.options.crashAt === "post_projection") {
       throw new Error("CRASH_INJECTED:post_projection");
     }
@@ -582,15 +593,21 @@ export class EventStore {
   }
 
   rebuildProjection(runId: string): RunProjection {
-    const projected = replay(runId, this.events(runId));
+    const projected = replayOwned(runId, this.events(runId));
+    this.saveProjection(projected);
+    return projected;
+  }
+
+  private saveProjection(projected: RunProjection): void {
+    // Opening a history rebuilds every run. Unchanged ones are not rewritten.
     this.db
       .prepare(
         `INSERT INTO projections(run_id, seq, projection_json)
          VALUES (?, ?, ?)
-         ON CONFLICT(run_id) DO UPDATE SET seq=excluded.seq, projection_json=excluded.projection_json`,
+         ON CONFLICT(run_id) DO UPDATE SET seq=excluded.seq, projection_json=excluded.projection_json
+         WHERE seq IS NOT excluded.seq OR projection_json IS NOT excluded.projection_json`,
       )
-      .run(runId, projected.seq, canonicalJson(projected));
-    return projected;
+      .run(projected.runId, projected.seq, canonicalJson(projected));
   }
 
   rebuildAllProjections(): void {

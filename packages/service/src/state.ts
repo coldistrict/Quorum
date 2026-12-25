@@ -8,8 +8,8 @@
  */
 import { createHash } from "node:crypto";
 import {
-  chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, renameSync, rmSync, statSync, writeFileSync
+  chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
 import type { Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -220,8 +220,9 @@ export function snapshotVersion(file: string): number | null {
   const scratch = mkdtempSync(join(tmpdir(), "quorum-inspect-"));
   try {
     const copy = join(scratch, DATABASE);
-    copyFileSync(file, copy);
-    if (existsSync(file + "-wal")) copyFileSync(file + "-wal", copy + "-wal");
+    // A clone where the disk allows one, so a long history is not rewritten.
+    copyFileSync(file, copy, constants.COPYFILE_FICLONE);
+    if (existsSync(file + "-wal")) copyFileSync(file + "-wal", copy + "-wal", constants.COPYFILE_FICLONE);
     const db = new DatabaseSync(copy);
     try {
       return versionOf(db);
@@ -267,7 +268,18 @@ export interface BackupManifest {
   files: ManifestFile[];
 }
 
-export const fileHash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+/** Read in pieces: a long history's database is too large to hold whole. */
+export function fileHash(path: string): string {
+  const digest = createHash("sha256");
+  const piece = Buffer.allocUnsafe(1024 * 1024);
+  const file = openSync(path, "r");
+  try {
+    for (let read; (read = readSync(file, piece)) > 0;) digest.update(piece.subarray(0, read));
+  } finally {
+    closeSync(file);
+  }
+  return digest.digest("hex");
+}
 
 /** Folders inside the history folder that are not part of the history. */
 export const UNMANAGED = new Set(["preserved"]);

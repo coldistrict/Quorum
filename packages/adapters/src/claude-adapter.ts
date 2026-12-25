@@ -125,6 +125,8 @@ export function parseClaudeBillingUsage(
 
 export class ClaudeAgentAdapter {
   private billing: BillingStatus | null = null;
+  /** The model catalog read with the last preflight, until it is asked for. */
+  private catalog: any[] | undefined;
   private readonly guard: ModelStartGuard;
 
   constructor(private readonly options: ClaudeAdapterOptions) {
@@ -160,6 +162,7 @@ export class ClaudeAgentAdapter {
     let auth: Record<string, any> | null = null;
     let account: Record<string, any> | null = null;
     let usage: Record<string, any> | null = null;
+    this.catalog = undefined;
     try {
       auth = await this.authStatus();
     } catch (error) {
@@ -168,7 +171,9 @@ export class ClaudeAgentAdapter {
     }
     if (auth?.loggedIn) {
       try {
-        ({ account, usage } = await this.controlMetadata());
+        // Each session starts the Claude program, so this one reads the
+        // models too. A catalog that cannot be read does not fail preflight.
+        ({ account, usage, models: this.catalog } = await this.controlMetadata("if-readable"));
       } catch (error) {
         diagnostics.push(`control metadata: ${redactSecrets(String(error)).slice(0,1500)}`);
         account = null;
@@ -216,11 +221,12 @@ export class ClaudeAgentAdapter {
    * per-wake catalog verification only.
    */
   async listModels(): Promise<any[]> {
-    const { models } = await this.controlMetadata({ models: true });
+    const models = this.catalog ?? (await this.controlMetadata("required")).models;
+    this.catalog = undefined;
     return models ?? [];
   }
 
-  private async controlMetadata(fetch: { models?: boolean } = {}): Promise<{
+  private async controlMetadata(models: "if-readable" | "required"): Promise<{
     account: Record<string, any>;
     usage: Record<string, any>;
     models?: any[];
@@ -247,18 +253,20 @@ export class ClaudeAgentAdapter {
       timer.unref();
     });
     try {
-      const [account, usage, models] = await Promise.race([
+      const [account, usage, catalog] = await Promise.race([
         Promise.all([
           stream.accountInfo(),
           stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
-          fetch.models ? stream.supportedModels() : Promise.resolve(undefined),
+          models === "required"
+            ? stream.supportedModels()
+            : Promise.resolve().then(() => stream.supportedModels()).catch(() => undefined),
         ]),
         timeout,
       ]);
       return {
         account: account as any,
         usage: usage as any,
-        ...(models ? { models: models as any[] } : {}),
+        ...(catalog ? { models: catalog as any[] } : {}),
       };
     } finally {
       if (timer) clearTimeout(timer);

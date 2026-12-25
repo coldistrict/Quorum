@@ -348,6 +348,20 @@ export function createCollabServer(options: CollabServerOptions) {
     };
   }
 
+  /** The history can be tens of megabytes, so it is encoded one run at a time. */
+  function sendRuns(response: ServerResponse): void {
+    const parts = store.listRunIds().map((runId, i) =>
+      Buffer.from((i ? "," : "[") + JSON.stringify(projectionForView(runId))));
+    parts.push(Buffer.from(parts.length ? "]" : "[]"));
+    response.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": parts.reduce((total, part) => total + part.length, 0),
+      "Cache-Control": "no-store",
+    });
+    for (const part of parts) response.write(part);
+    response.end();
+  }
+
   const codexBinary =
     options.codexBinary ?? installedCodex;
   const providerExecutionGate = new ProviderExecutionGate();
@@ -439,11 +453,7 @@ export function createCollabServer(options: CollabServerOptions) {
       }
       if (request.method === "GET" && url.pathname === "/api/runs") {
         sessionFor(request);
-        json(
-          response,
-          200,
-          store.listRunIds().map((runId) => projectionForView(runId)),
-        );
+        sendRuns(response);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/projects") {

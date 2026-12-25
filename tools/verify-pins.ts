@@ -1,4 +1,4 @@
-import { observeRuntime, readClaudeSdkManifest } from "../packages/adapters/src/runtime.ts";
+import { fileHash, observeRuntime, readClaudeSdkManifest } from "../packages/adapters/src/runtime.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -33,7 +33,7 @@ if (sdkPackage.version !== manifest.claude.sdkVersion) {
   fail("claude.sdkVersion", { expected: manifest.claude.sdkVersion, actual: sdkPackage.version });
 }
 const claudePath = bundledClaudeCliPath();
-const claudeHash = sha256(await readFile(claudePath));
+const claudeHash = await fileHash(claudePath);
 if (claudeHash !== manifest.claude.bundledCliSha256) {
   fail("claude.bundledCliSha256", { expected: manifest.claude.bundledCliSha256, actual: claudeHash });
 }
