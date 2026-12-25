@@ -4,9 +4,9 @@
 //   npm test -w @collab/ui            all of them, then the accessibility suite
 //   node --import tsx packages/ui/test/states.ts [--ui folder] [words from a name]
 import assert from "node:assert/strict";
-import { chromium, type Browser, type Page } from "@playwright/test";
+import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { mockService } from "./mock-service.ts";
-import { bothDrafting, finishedRun, waitingRun } from "./projections.ts";
+import { bothDrafting, callSteps, draft, finishedRun, waitingRun, worker, working } from "./projections.ts";
 
 const args = process.argv.slice(2);
 const at = args.indexOf("--ui");
@@ -118,6 +118,73 @@ check("work in progress moves only what the compositor can move alone, and nothi
   await hide(false);
   assert.ok((await animations(page)).length > 0);
   assert.ok((await timers(page)).includes(1000));
+});
+
+/* ---------- two providers at once ---------- */
+
+check("both running calls are shown, each with its own time, and end one by one", async ({ page, service, open }) => {
+  const run = bothDrafting();
+  service.state.runs = [run];
+  await open();
+  const rail = page.getByLabel("Provider activity");
+  await expect(rail.locator(".live-note strong")).toHaveText("Codex and Claude are writing independent drafts");
+  await expect(rail.locator(".live-note small")).toHaveText("Next · Cross-review");
+  await expect(rail.locator(".call-log .running")).toHaveText([/Independent drafts\s*Codex/, /Independent drafts\s*Claude/]);
+  // Started 75 and 12 seconds ago.
+  await expect(rail.locator(".participant-now .timer")).toHaveText([/1m 1\ds/, /1\ds/]);
+  await expect(page.locator(".now-line")).toContainText("Codex and Claude are writing independent drafts");
+  await expect(page.locator(".now-line .provider-mark")).toHaveCount(2);
+  await expect(page.locator(".phase-progress .active i.active")).toHaveCount(2);
+  await expect(page.locator(".run-item-status")).toHaveText("Codex and Claude · Independent drafts");
+  await expect(rail.getByText("Some attempts have no saved response.")).toHaveCount(0);
+
+  // Claude started last and finishes first; Codex keeps its place and time.
+  run.seq++;
+  run.workers.claude.state = "waiting_handoff";
+  run.planning!.steps = callSteps("claude", "proposal", "0|proposal:claude", "a2", draft("Claude draft"));
+  service.publish(run);
+  await expect(rail.locator(".live-note strong")).toHaveText("Codex is writing an independent draft");
+  await expect(rail.locator(".live-note small")).toHaveText("Next · Cross-review");
+  await expect(rail.locator(".call-log .running")).toHaveText([/Codex/]);
+  await expect(rail.locator(".call-log button")).toHaveText([/Independent draft\s*Claude · 42s/]);
+  await expect(page.locator(".run-item-status")).toHaveText("Codex · Independent drafts");
+
+  // The other way round, records of both calls arrive mixed together.
+  const [identity, usage, response, output] = callSteps("codex", "proposal", "0|proposal:codex", "a1", draft("Codex draft"));
+  const claude = run.planning!.steps;
+  run.seq++;
+  run.workers = { codex: { ...run.workers.codex, ...working("cross_review", 3) }, claude: { ...run.workers.claude, ...working("cross_review", 2) } };
+  run.planning!.steps = [claude[0]!, identity!, usage!, claude[1]!, response!, output!, ...claude.slice(2)];
+  run.budgets.provider.codex.consumed = run.budgets.provider.claude.consumed = 2;
+  service.publish(run);
+  await expect(rail.locator(".live-note strong")).toHaveText("Codex and Claude are reviewing each other’s drafts");
+  await expect(rail.locator(".call-log button")).toHaveCount(2);
+  await rail.locator(".call-log button").filter({ hasText: "Claude" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Claude draft body.");
+  await expect(page.getByRole("dialog")).toContainText("claude-model-a2");
+});
+
+check("taking turns still reads as one provider at a time", async ({ page, service, open }) => {
+  const run = bothDrafting();
+  run.workers.claude = worker("claude");
+  run.budgets.provider.claude.consumed = 0;
+  service.state.runs = [run];
+  await open();
+  await expect(page.locator(".live-note strong")).toHaveText("Codex is writing an independent draft");
+  await expect(page.locator(".live-note small")).toHaveText("Next · Claude · Independent drafts");
+  await expect(page.locator(".participant-now")).toHaveCount(1);
+});
+
+check("a question from one provider does not claim that the other one stopped", async ({ page, service, open }) => {
+  const run = waitingRun();
+  service.state.runs = [run];
+  await open();
+  await expect(page.locator(".live-note small")).toHaveText("No call is running. Your progress is saved.");
+  run.seq++;
+  run.workers.claude = { ...run.workers.claude, ...working("proposal") };
+  service.publish(run);
+  await expect(page.locator(".live-note small")).toHaveText("Claude’s call may still finish. Your progress is saved.");
+  assert.deepEqual(await animations(page), []);
 });
 
 /* ---------- run ---------- */

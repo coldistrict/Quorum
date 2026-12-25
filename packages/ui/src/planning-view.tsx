@@ -1,9 +1,13 @@
 import { appName } from "./desktop.ts";
 import { Copy, Check, FileText } from "lucide-preact";
-import { assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { assessConditions, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { ROLES, challengeLabel, planningStages, type StageStatus } from "./stages.ts";
 import { councilLabel, Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo } from "./ui.tsx";
+
+// Other packages' tests read the stages from here.
+export { planningStages };
 
 /** Safe Markdown subset: all source text remains Preact text nodes, never innerHTML. */
 function inline(text: string) {
@@ -127,199 +131,43 @@ function markdownBlocks(lines: string[], depth: number): ComponentChildren[] {
 
 /* ---------- workflow timeline ---------- */
 
-type StageStatus = "done" | "active" | "pending" | "partial";
-interface StageItem {
-  role: ProviderRole;
-  status: StageStatus;
-}
-export interface Stage {
-  key: string;
-  label: string;
-  items: StageItem[];
-  status: StageStatus;
-}
+const STAGE_WORD: Record<StageStatus, string> = {
+  done: "completed", active: "in progress", partial: "partially complete", pending: "not started",
+};
 
-const ROLES: ProviderRole[] = ["codex", "claude"];
-
-function challengeRound(key: string) {
-  return Number(key.match(/(?:^|\|)cross:(?:codex|claude):(\d+)$/)?.[1] ?? 1);
-}
-
-// A clarification restarts the local round keys. As in the runner, each
-// earlier Codex reply counts as a round started, even if Claude was interrupted.
-function priorRounds(run: RunProjection, context: number) {
-  return run.planning!.steps.filter(s =>
-    s.phase === "cross_review" && s.role === "codex" && Number(s.key.split("|")[0]) < context,
-  ).length;
-}
-
-export function challengeLabel(run: RunProjection, key: string) {
-  if (run.goal?.planningProfile !== "deep") return "Cross-review";
-  return `Challenge round ${priorRounds(run, Number(key.split("|")[0])) + challengeRound(key)}`;
-}
-
-/**
- * A clarification restarts drafts and reviews, but a posted document is
- * reused for the new reviews. At most one item is "active":
- * provider work is serialized, so the most recently claimed working worker is
- * the one actually running.
- */
-export function planningStages(run: RunProjection): { stages: Stage[]; now: string | null } {
-  const p = run.planning!;
-  const prefix = `${p.answers.length}|`;
-  const done = new Set(
-    p.steps
-      .filter((s) => s.key.startsWith(prefix) && !["usage", "provider_response"].includes(s.phase))
-      .map((s) => s.key.slice(prefix.length)),
-  );
-  for (const doc of p.documents) {
-    done.add(`document:${doc.number}`);
-    for (const review of reviewsForDocument(p, doc)) done.add(`review:${doc.number}:${review.reviewer}`);
-  }
-  const paused = run.actions.length > 0 || Boolean(run.completedAt) ||
-    ["paused", "cancelled", "failed", "preflight_blocked", "billing_integrity_unknown"].includes(run.state);
-  const current = paused
-    ? null
-    : ROLES.filter((r) => run.workers[r].state === "working")
-        .sort((a, b) =>
-          String(run.workers[b].lastRuntimeActivity ?? "").localeCompare(
-            String(run.workers[a].lastRuntimeActivity ?? ""),
-          ),
-        )[0] ?? null;
-  let activeAssigned = false;
-  let now: string | null = null;
-  const item = (role: ProviderRole, key: string, phase: string, describe: string): StageItem => {
-    if (done.has(key)) return { role, status: "done" };
-    if (!activeAssigned && current === role && run.workers[role].activity === phase) {
-      activeAssigned = true;
-      now = `${PROVIDER_NAME[role]} ${describe}`;
-      return { role, status: "active" };
-    }
-    return { role, status: "pending" };
-  };
-  const stages: Stage[] = [];
-  const push = (key: string, label: string, items: StageItem[]) => {
-    const status: StageStatus = items.every((i) => i.status === "done")
-      ? "done"
-      : items.some((i) => i.status === "active")
-        ? "active"
-        : items.some((i) => i.status === "done") ? "partial" : "pending";
-    stages.push({ key, label, items, status });
-  };
-  push(
-    "proposal",
-    "Independent proposals",
-    ROLES.map((r) => item(r, `proposal:${r}`, "proposal", "is writing an independent proposal")),
-  );
-  const activity = current && run.workers[current].activity;
-  const activeRound = Number(activity?.match(/^cross_review:(\d+)$/)?.[1] ?? 1);
-  const deep = run.goal?.planningProfile === "deep";
-  const previous = deep ? priorRounds(run, p.answers.length) : 0;
-  const rounds = Math.min(
-    getPlanningLimits(run.goal?.planningProfile).maxRounds - previous,
-    Math.max(activeRound, ...Array.from(done, challengeRound)),
-  );
-  for (let round = 1; round <= rounds; round++) {
-    const suffix = round > 1 ? `:${round}` : "";
-    const label = deep ? `Challenge round ${previous + round}` : "Cross-review";
-    const description = round > 1 ? "is answering objections" : "is reviewing the peer proposal";
-    push(
-      `cross${suffix}`,
-      label,
-      ROLES.map((r) => item(r, `cross:${r}${suffix}`, `cross_review${suffix}`,
-        deep ? `${description} in ${label.toLowerCase()}` : description)),
-    );
-  }
-  const documents = p.documents;
-  const author =
-    documents[0]?.author ?? ROLES.find((r) => run.workers[r].activity === "synthesis") ?? "codex";
-  push("synthesis", "Synthesis", [item(author, "document:1", "synthesis", "is synthesizing one document")]);
-  const count = Math.max(documents.length, 1);
-  for (let n = 1; n <= count; n++) {
-    if (n > 1) {
-      const revisor = documents[n - 1]?.author ?? author;
-      push(`revision:${n}`, `Revision · v${n}`, [
-        item(revisor, `document:${n}`, "revision", `is preparing version ${n}`),
-      ]);
-    }
-    push(
-      `review:${n}`,
-      count > 1 ? `Review · v${n}` : "Review",
-      ROLES.map((r) => item(r, `review:${n}:${r}`, "review", `is reviewing version ${n}`)),
-    );
-  }
-  if (!activeAssigned && current && run.workers[current].activity === "revision" && documents.length) {
-    const n = documents.length + 1;
-    activeAssigned = true;
-    now = `${PROVIDER_NAME[current]} is preparing version ${n}`;
-    push(`revision:${n}`, `Revision · v${n}`, [{ role: current, status: "active" }]);
-    push(`review:${n}`, `Review · v${n}`, ROLES.map((r) => ({ role: r, status: "pending" as const })));
-  }
-  if (!now && !paused && current) {
-    now = `${PROVIDER_NAME[current]} is ${humanize(run.workers[current].activity ?? "working")}`;
-  }
-  return { stages, now };
-}
-
+/** How a finished review got there, folded away under its call history. */
 export function PhaseTimeline({ run }: { run: RunProjection }) {
-  const { stages, now } = planningStages(run);
-  const finished = Boolean(run.completedAt);
-  const waiting = run.actions.length > 0 && !finished;
-  const timeline = (
-    <div class={`timeline-wrap${finished ? " timeline-finished" : ""}`}>
+  const { stages } = planningStages(run);
+  const versions = run.planning!.documents.length;
+  return (
+    <details class="timeline-history">
+      <summary>
+        <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
+        <span>Workflow history</span>
+        <small>{stages.filter((stage) => stage.status === "done").length} of {stages.length} stages completed · {versions} document {versions === 1 ? "version" : "versions"}</small>
+      </summary>
       <ol class="timeline" aria-label="Workflow progress">
         {stages.map((stage, index) => (
           <li key={stage.key} class={`stage stage-${stage.status}`}>
             <span class="stage-icon" aria-hidden="true">
-              {stage.status === "done" ? Icon.check({ size: 12 }) : stage.status === "active" ? <span class="spinner" /> : index + 1}
+              {stage.status === "done" ? Icon.check({ size: 12 }) : index + 1}
             </span>
             <span class="stage-label">{stage.label}</span>
             <span class="stage-roles" aria-hidden="true">
-              {stage.items.map((entry, i) => (
-                <span key={i} class={`mini mini-${entry.role} mini-${entry.status}`}>
+              {stage.items.map((entry) => (
+                <span key={entry.role} class={`mini mini-${entry.role} mini-${entry.status}`}>
                   <ProviderMark role={entry.role} size="sm"/>
                 </span>
               ))}
             </span>
             <span class="sr-only">
-              {stage.status === "done" ? "completed" : stage.status === "active" ? "in progress" : stage.status === "partial" ? "partially complete" : "pending"}
-              {": "}
-              {stage.items
-                .map((entry) => `${PROVIDER_NAME[entry.role]} ${entry.status}`)
-                .join(", ")}
+              {STAGE_WORD[stage.status]}: {stage.items.map((entry) => `${PROVIDER_NAME[entry.role]} ${STAGE_WORD[entry.status]}`).join(", ")}
             </span>
           </li>
         ))}
       </ol>
-      {finished ? null : run.waitingForMemory ? (
-        <p class="timeline-now timeline-now-waiting">
-          {Icon.message({ size: 14 })} Waiting for memory. This continues by itself; no provider call is running.
-        </p>
-      ) : waiting ? (
-        <p class="timeline-now timeline-now-waiting">
-          {Icon.message({ size: 14 })} Waiting for your action below. No provider call is running.
-        </p>
-      ) : run.state === "paused" ? (
-        <p class="timeline-now">Collaboration paused. No provider call is running.</p>
-      ) : now ? (
-        <p class="timeline-now">
-          <span class="spinner spinner-inline" aria-hidden="true" /> {now}…
-        </p>
-      ) : (
-        <p class="timeline-now">Waiting for both providers to pass preflight.</p>
-      )}
-    </div>
-  );
-  return finished ? (
-    <details class="timeline-history">
-      <summary>
-        <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
-        <span>Workflow history</span>
-        <small>{stages.filter((stage) => stage.status === "done").length} of {stages.length} stages completed · {run.planning!.documents.length} document {run.planning!.documents.length === 1 ? "version" : "versions"}</small>
-      </summary>
-      {timeline}
     </details>
-  ) : timeline;
+  );
 }
 
 /* ---------- document ---------- */
@@ -416,13 +264,12 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
   }, [copy]);
   const [revisionNumber, setRevisionNumber] = useState<number | null>(null);
   const current = p.documents.at(-1);
-  const { stages, now } = planningStages(run);
+  const { stages, running, now } = planningStages(run);
   const completedRounds = p.steps.filter(s => s.phase === "cross_review" && s.role === "claude").length;
   const revisions = Math.max(0, p.documents.length - 1);
   const active = stages.find(stage => stage.status === "active");
   const latestChallenge = stages.findLast(stage => stage.key.startsWith("cross"));
   const progress = stages.filter(stage => !stage.key.startsWith("cross") || stage === latestChallenge);
-  const activeRole = active?.items.find(item => item.status === "active")?.role;
   const stageCopy: Record<string, string> = {
     proposal: "Each provider writes a draft from your brief before seeing the other’s answer.",
     cross: "Each provider checks the other’s draft for missing details and weak assumptions.",
@@ -626,11 +473,11 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
                   : stageCopy[active.key]}</p>
                 <div class="phase-progress" aria-label="Plan progress">
                   {progress.map(s => <div key={s.key} class={s.status}>
-                    <span>{s.label === "Independent proposals" ? "Drafts" : s.label === "Synthesis" ? "Combine" : s.label}</span>
-                    <div>{s.items.map(entry => <i class={entry.status}/>)}</div>
+                    <span>{s.label}</span>
+                    <div>{s.items.map(entry => <i key={entry.role} class={entry.status}/>)}</div>
                   </div>)}
                 </div>
-                {activeRole && <p class="now-line"><ProviderMark role={activeRole} size="sm"/> {now}…</p>}
+                {now && <p class="now-line">{running.map(({ role }) => <ProviderMark key={role} role={role} size="sm"/>)} {now}…</p>}
               </>
             )}
           </div>
@@ -724,7 +571,8 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
               : !connected && !run.completedAt ? "Waiting for updates."
               : usage.some(s => !s.usageComplete) ? "Incomplete. Missing usage is unknown."
               : usage.length === attempts ? "Complete for recorded attempts."
-              : attempts - usage.length === 1 && active ? "One call is in progress."
+              : running.length && attempts - usage.length === running.length
+                ? running.length === 1 ? "One call is in progress." : "Two calls are in progress."
               : "Incomplete. Some attempts have no usage record."}
           </p>
           {rejected.length ? (

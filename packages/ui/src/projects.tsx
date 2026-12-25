@@ -13,7 +13,8 @@ import {
   Search,
   X,
 } from "lucide-preact";
-import { RelativeTime, firstLine, runStatus } from "./ui.tsx";
+import { planningStages } from "./stages.ts";
+import { PROVIDER_NAME, RelativeTime, firstLine, runStatus } from "./ui.tsx";
 
 export function projectLabel(path: string) {
   return path.split("/").filter(Boolean).at(-1) || "/";
@@ -70,6 +71,13 @@ export function DuetMark() {
 
 function hasGeminiSession(run: RunProjection) {
   return run.council?.attempts.some((attempt) => attempt.role === "gemini");
+}
+
+/** Who is working on what, such as "Codex · Combined draft". */
+function workingLabel(run: RunProjection): string | undefined {
+  if (!run.planning || run.council) return undefined;
+  const [first, second] = planningStages(run).running;
+  return first && `${second ? "Codex and Claude" : PROVIDER_NAME[first.role]} · ${first.stage}`;
 }
 
 /** Up and Down step through the listed tasks, as in other Mac sidebars. */
@@ -221,11 +229,6 @@ export function ProjectHistory({
                   {group.map((run) => {
                     const status = runStatus(run);
                     const selected = run.runId === selectedId;
-                    const active = !run.completedAt && !run.actions.length && status.tone === "working";
-                    const current =
-                      active &&
-                      (["codex", "claude"] as const).find((role) => run.workers[role].state === "working");
-                    const calls = run.budgets.provider.codex.consumed + run.budgets.provider.claude.consumed;
                     return (
                       <li key={run.runId}>
                         <button
@@ -254,9 +257,7 @@ export function ProjectHistory({
                                 ) : (
                                   <span class="status-dot" aria-hidden="true" />
                                 )}
-                                {current && run.planning
-                                  ? `${current === "codex" ? "Codex" : "Claude"} · Call ${calls}`
-                                  : status.label}
+                                {status.tone === "working" ? workingLabel(run) ?? status.label : status.label}
                               </span>
                               <RelativeTime at={run.goal?.createdAt} />
                             </span>

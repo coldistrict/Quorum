@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "export PLAYWRIGHT_BROWSERS_PATH=\"$INIT_CWD/.playwright\"; node --import tsx test/states.ts && node --import tsx test/a11y.ts"
+    "test": "export PLAYWRIGHT_BROWSERS_PATH=\"$INIT_CWD/.playwright\"; node --import tsx test/logic.ts && node --import tsx test/states.ts && node --import tsx test/a11y.ts"
   },
   "dependencies": {
     "@collab/contracts": "0.1.0",

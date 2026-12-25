@@ -151,7 +151,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .reading-pane { grid-area: 1/1; }
 .activity-rail { grid-area: 1/2; position: sticky; top: 1rem; min-width:0; }
 .activity-card { padding: 1.08rem 1.08rem .9rem; }
-.rail-head,.log-heading,.rail-head h2,.participant,.participant > span,.timer,.call-log button,.call-log .running { display: flex; align-items: center; gap: .48rem; }
+.rail-head,.log-heading,.rail-head h2,.timer,.participant-now,.call-log button,.call-log .running { display: flex; align-items: center; gap: .48rem; }
 .rail-head, .log-heading { justify-content: space-between; }
 .rail-head h2 { font-size: .98rem; margin: 0; letter-spacing: -.025em; font-weight: 750; }
 .rail-head h2 svg { color: var(--accent); }
@@ -163,14 +163,16 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .participants { display:grid; gap: .8rem; margin: 1rem 0; padding-bottom: .98rem; border-bottom: 1px solid var(--line); }
 .participant { display: grid; grid-template-columns: auto 1fr auto; gap: .18rem .5rem; font-size: .79rem; }
 .participant small { grid-column: 1/-1; overflow-wrap: anywhere; line-height: 1.45; }
-.call-log button > span:nth-child(2) { display:grid; gap: .06rem; min-width:0; overflow-wrap: anywhere; }
-.participant > span:last-of-type { font-size: .7rem; white-space:nowrap; color:var(--text-2); }
+.call-log li > span:nth-child(2), .call-log button > span:nth-child(2) { display:grid; gap: .06rem; min-width:0; overflow-wrap: anywhere; }
+.participant-calls { font-size: .72rem; white-space:nowrap; color:var(--text-2); }
+.participant-now { grid-column: 1/-1; justify-content: space-between; margin: 0; font-size: .76rem; font-weight: 590; color: var(--accent-strong); }
+.participant-now .timer { color: inherit; }
 .log-heading h3 { margin: 0; font-size: .8rem; font-weight: 750; }
 .call-log { list-style:none; margin: .6rem -.38rem 0; padding: 0; max-height: min(42vh, 29rem); overflow: auto; }
 .call-log li { margin: 0; }
 .call-log button,.call-log .running { width: 100%; gap: .64rem; padding: .48rem .45rem; font-size: .785rem; }
 .call-log button:focus-visible { outline-offset:-3px; }
-.call-log button > svg,.call-log .spinner { margin-left:auto; color:var(--text-3); }
+.call-log button > svg { margin-left:auto; color:var(--text-3); }
 .call-log strong,.participant strong { font-weight: 590; line-height:1.42; }
 .call-log .running { color:var(--accent-strong); }
 .empty-log, .repair-note { display: block; font-size: .76rem; color: var(--text-3); padding: .5rem; }
