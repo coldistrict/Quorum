@@ -57,7 +57,7 @@ if (install) requireNotRunning(target);
 function sourceCommit() {
   try {
     const commit = run("/usr/bin/git", ["rev-parse", "--short=10", "HEAD"]).trim();
-    const changed = run("/usr/bin/git", ["status", "--porcelain"]).trim();
+    const changed = run("/usr/bin/git", ["status", "--porcelain", "--", "packages", "desktop", "tools", "package-lock.json", "pin-manifest.json"]).trim();
     return { commit: commit + (changed ? "+changes" : ""), number: run("/usr/bin/git", ["rev-list", "--count", "HEAD"]).trim() };
   } catch {
     return { commit: "unknown", number: "0" };
