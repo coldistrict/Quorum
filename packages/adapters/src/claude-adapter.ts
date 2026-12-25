@@ -473,6 +473,14 @@ export class ClaudeAgentAdapter {
             }),
       } as any,
     });
+    // Leaving the loop below closes the session. Asking it to stop first saves
+    // work, but its reply must never delay or replace the reason for stopping.
+    const interrupt = async () => {
+      let timer: NodeJS.Timeout | undefined;
+      const grace = new Promise<void>((resolve) => { timer = setTimeout(resolve, 3_000); });
+      await Promise.race([stream.interrupt().then(() => undefined, () => undefined), grace]);
+      clearTimeout(timer);
+    };
     let completed = false;
     let reported: PlanningCallIdentity["reported"];
     for await (const message of stream) {
@@ -503,7 +511,7 @@ export class ClaudeAgentAdapter {
         candidate.apiKeySource !== "none" &&
         candidate.apiKeySource !== "subscription"
       ) {
-        await stream.interrupt();
+        await interrupt();
         throw new Error("CLAUDE_BILLING_INTEGRITY_UNKNOWN");
       }
       const init = candidate.type === "system" && candidate.subtype === "init";
@@ -511,7 +519,7 @@ export class ClaudeAgentAdapter {
       if (init || assistant) {
         const model = init ? candidate.model : candidate.message?.model;
         if (input.model && (init || model) && model !== input.model) {
-          await stream.interrupt();
+          await interrupt();
           throw new Error(
             `CLAUDE_MODEL_DRIFT:requested=${input.model}:selected=${String(model ?? "unknown")}`,
           );
@@ -520,7 +528,7 @@ export class ClaudeAgentAdapter {
         // Local SDK hosts can omit effort. An explicit null means no effort
         // will be sent, which is a mismatch just like an explicit downgrade.
         if (input.effort && candidate.effort !== undefined && candidate.effort !== input.effort) {
-          await stream.interrupt();
+          await interrupt();
           throw new Error(
             `CLAUDE_EFFORT_DRIFT:requested=${input.effort}:selected=${String(candidate.effort ?? "none")}`,
           );
@@ -528,7 +536,7 @@ export class ClaudeAgentAdapter {
         if (reported && typeof candidate.effort === "string") reported.effort = candidate.effort;
       }
       if (input.model && candidate.type === "system" && candidate.subtype === "model_refusal_fallback") {
-        await stream.interrupt();
+        await interrupt();
         throw new Error(`CLAUDE_MODEL_DRIFT:requested=${input.model}:fallback=${candidate.fallback_model}`);
       }
     }

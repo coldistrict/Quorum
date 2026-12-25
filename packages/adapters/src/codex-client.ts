@@ -81,6 +81,8 @@ export const CODEX_ADVISOR_CONFIG_OVERRIDES = [
 
 export class CodexAppServerClient {
   private process: ChildProcessWithoutNullStreams | null = null;
+  private connecting: Promise<void> | null = null;
+  private closing: Promise<void> | null = null;
   private nextId = 1;
   private readonly pending = new Map<
     number,
@@ -159,7 +161,21 @@ export class CodexAppServerClient {
   }
 
   async connect(): Promise<void> {
+    // Closing is final. A check still running when a review is cancelled must
+    // not start a second app-server that nothing would ever stop.
+    if (this.closing) throw new Error("CODEX_CLIENT_CLOSED");
+    // A second caller waits for the same handshake.
+    if (this.connecting) return this.connecting;
     if (this.process) return;
+    this.connecting = this.start();
+    try {
+      await this.connecting;
+    } finally {
+      this.connecting = null;
+    }
+  }
+
+  private async start(): Promise<void> {
     const scrubbed = scrubProviderEnvironment(this.options.env ?? process.env);
     if (scrubbed.forbiddenPresent.length) {
       throw new Error(`CODEX_FORBIDDEN_ENVIRONMENT:${scrubbed.forbiddenPresent.join(",")}`);
@@ -174,10 +190,10 @@ export class CodexAppServerClient {
       detached: process.platform !== "win32",
     });
     this.process = child;
-    child.on('error', error => {
-      for (const waiter of this.pending.values()) { clearTimeout(waiter.timer); waiter.reject(new Error(`CODEX_SPAWN_FAILED:${error.message}`)); }
-      this.pending.clear(); this.process = null;
-    });
+    child.on("error", (error) => this.ended(child, new Error(`CODEX_SPAWN_FAILED:${error.message}`)));
+    // Writing to an app-server that just ended fails here as well as in its
+    // exit event. Without a listener that would end the whole service.
+    child.stdin.on("error", () => {});
     child.stderr.on("data", (chunk) => {
       this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-4_000);
     });
@@ -204,31 +220,41 @@ export class CodexAppServerClient {
         this.options.onNotification?.(message);
       }
     });
-    child.on("exit", (code, signal) => {
-      const error = new Error(
-        `CODEX_APP_SERVER_EXIT:${String(code)}:${String(signal)}:${this.stderrTail}`,
-      );
-      for (const waiter of this.pending.values()) {
+    child.on("exit", (code, signal) => this.ended(child, new Error(
+      `CODEX_APP_SERVER_EXIT:${String(code)}:${String(signal)}:${this.stderrTail}`,
+    )));
+    try {
+      await this.request("initialize", {
+        ...(this.options.projectRouting ? { capabilities: { experimentalApi: true } } : {}),
+        clientInfo: {
+          name: "collaboration_product",
+          title: "Local Codex and Claude collaboration",
+          version: "0.1.0",
+        },
+      });
+      this.notify("initialized", {});
+    } catch (error) {
+      // Never leave a half-started app-server for the next call to use.
+      if (this.process === child) {
+        this.process = null;
+        await this.terminate(child, 2_000);
+      }
+      throw error;
+    }
+  }
+
+  /** Everything still waiting for this app-server fails with the reason it ended. */
+  private ended(child: ChildProcessWithoutNullStreams, error: Error): void {
+    // Closing gives the process up first, but its waiters still need an answer.
+    if (this.process !== child && this.process !== null) return;
+    this.process = null;
+    for (const waiters of [this.pending, this.turnWaiters]) {
+      for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer);
         waiter.reject(error);
       }
-      this.pending.clear();
-      for (const waiter of this.turnWaiters.values()) {
-        clearTimeout(waiter.timer);
-        waiter.reject(error);
-      }
-      this.turnWaiters.clear();
-      this.process = null;
-    });
-    await this.request("initialize", {
-      ...(this.options.projectRouting ? { capabilities: { experimentalApi: true } } : {}),
-      clientInfo: {
-        name: "collaboration_product",
-        title: "Local Codex and Claude collaboration",
-        version: "0.1.0",
-      },
-    });
-    this.notify("initialized", {});
+      waiters.clear();
+    }
   }
 
   async metadataPreflight(input: Omit<CodexPreflightInput, "account" | "rateLimits">): Promise<PreflightResult> {
@@ -524,7 +550,9 @@ export class CodexAppServerClient {
     });
     const threadId = String(threadResult?.thread?.id ?? input.threadId ?? "");
     if (!threadId) throw new Error("CODEX_THREAD_ID_MISSING");
-    let result: Awaited<ReturnType<CodexAppServerClient["runBurst"]>> | undefined;
+    let turnId = "";
+    let result: Awaited<ReturnType<CodexAppServerClient["runBurst"]>>;
+    let archived: boolean | undefined;
     try {
       if (destination && threadResult.thread.projectId !== destination.id) throw new Error("CODEX_PROJECT_MISMATCH");
       if (input.sessionTitle) await this.request("thread/name/set", { threadId, name: input.sessionTitle });
@@ -560,21 +588,30 @@ export class CodexAppServerClient {
         input.authorization,
         input.advisorContext,
       );
-      const turnId = String(turnResult?.turn?.id ?? "");
+      turnId = String(turnResult?.turn?.id ?? "");
       if (!turnId) throw new Error("CODEX_TURN_ID_MISSING");
       this.activeTurn = { threadId, turnId };
       let completed;
       try {
+        // A stop that arrived while the turn was being created found no turn to
+        // interrupt.
+        this.options.assertCanStart?.();
         completed = await this.waitForTurn(
           turnId,
           input.timeoutMs ?? 10 * 60_000,
           !isolated,
         );
+      } catch (error) {
+        // Nobody reads this turn any more, so it must not go on using allowance.
+        if (this.process) await this.interrupt(threadId, turnId).catch(() => undefined);
+        throw error;
       } finally {
         this.activeTurn = null;
         this.activeTurnDone?.();
         this.activeTurnDone = null;
       }
+      // An interrupted turn can hold part of an answer, which is not an answer.
+      if (input.executionProfile === "planning" && completed?.turn?.status === "interrupted") throw new Error("CODEX_TURN_INTERRUPTED");
       if (completed?.turn?.status === "failed") {
         throw new Error(
           `CODEX_TURN_FAILED:${String(completed.turn.error?.message ?? "unknown failure")}`,
@@ -610,14 +647,15 @@ export class CodexAppServerClient {
         },
       };
     } finally {
+      // The answer is in the result now. A long review must not keep every one.
+      for (const kept of [this.turnText, this.turnUsage, this.completedTurns, this.reroutedTurns]) kept.delete(turnId);
       // Only threads created for this call. An archive failure must never
       // trigger a second paid turn or lose the completed answer.
       if (destination && input.archiveStage && !input.threadId) {
-        const archived = await this.request("thread/archive", { threadId }).then(() => true, () => false);
-        if (result) result.archived = archived;
+        archived = await this.request("thread/archive", { threadId }).then(() => true, () => false);
       }
     }
-    return result;
+    return archived === undefined ? result : { ...result, archived };
   }
 
   interrupt(threadId: string, turnId: string): Promise<any> {
@@ -641,6 +679,7 @@ export class CodexAppServerClient {
     }
     if (this.activeTurn?.turnId !== active.turnId) return;
     await new Promise<void>((resolve) => {
+      const waiting = this.activeTurnDone;
       const timer = setTimeout(() => {
         if (this.activeTurnDone === finish) this.activeTurnDone = null;
         resolve();
@@ -649,15 +688,27 @@ export class CodexAppServerClient {
       const finish = () => {
         clearTimeout(timer);
         resolve();
+        waiting?.();
       };
       this.activeTurnDone = finish;
     });
   }
 
-  async close(graceMs = 2_000): Promise<void> {
-    const child = this.process;
-    if (!child) return;
-    this.process = null;
+  /** Whether a turn is still running, for example after an interruption. */
+  get turnActive(): boolean {
+    return this.activeTurn !== null;
+  }
+
+  /** Final: the client cannot be used again. Every caller waits for the same exit. */
+  close(graceMs = 2_000): Promise<void> {
+    return this.closing ??= (async () => {
+      const child = this.process;
+      this.process = null;
+      if (child) await this.terminate(child, graceMs);
+    })();
+  }
+
+  private async terminate(child: ChildProcessWithoutNullStreams, graceMs: number): Promise<void> {
     const gracefulExit = this.waitForExit(child, graceMs);
     this.signalProcessGroup(child, "SIGTERM");
     if (await gracefulExit) return;
@@ -707,25 +758,22 @@ export class CodexAppServerClient {
   }
 
   private async handleServerRequest(message: JsonRpcMessage): Promise<void> {
-    if (!this.process || message.id === undefined || !message.method) return;
+    // The person can take minutes to answer. By then this app-server may have
+    // ended, and the reply belongs to no other one.
+    const child = this.process;
+    if (!child || message.id === undefined || !message.method) return;
+    const reply = (content: object) => {
+      if (this.process === child) child.stdin.write(`${JSON.stringify({ id: message.id, ...content })}\n`);
+    };
     // Waiting on a human decision must never count as turn inactivity.
     this.inflightServerRequests += 1;
     this.touchTurnWaiters();
     try {
-      const result = this.options.onServerRequest
+      reply({ result: this.options.onServerRequest
         ? await this.options.onServerRequest(message)
-        : this.defaultServerRequestResponse(message.method);
-      this.process.stdin.write(`${JSON.stringify({ id: message.id, result })}\n`);
+        : this.defaultServerRequestResponse(message.method) });
     } catch (error) {
-      this.process.stdin.write(
-        `${JSON.stringify({
-          id: message.id,
-          error: {
-            code: -32001,
-            message: error instanceof Error ? error.message : String(error),
-          },
-        })}\n`,
-      );
+      reply({ error: { code: -32001, message: error instanceof Error ? error.message : String(error) } });
     } finally {
       this.inflightServerRequests -= 1;
       this.touchTurnWaiters();
