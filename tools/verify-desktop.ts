@@ -23,6 +23,7 @@ import { verifyDatabase } from "../packages/service/src/state.ts";
 import { addRun } from "../packages/service/test/state-fixture.ts";
 import { launch, page, productRoot, sandbox, standIns, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
 import { installApp, runningFrom } from "./install-app.ts";
+import { runningProcesses } from "../packages/service/src/processes.ts";
 
 export type Check = { name: string; run: () => Promise<void> };
 const checks: Check[] = [];
@@ -505,14 +506,26 @@ function recorded(box: Sandbox): number[] {
 const sheetText = async (app: Driven) => JSON.stringify(await app.send("sheet"));
 const slow = { QUORUM_SIMULATE_DELAY_MS: "2500", ...standIns() };
 
-/** Starts a review and waits until a provider stand-in is working on it. */
+/** Provider stand-ins the service has started, whether or not it noted them yet. */
+function startedBy(service: number): number[] {
+  return [...runningProcesses().values()].filter((p) => p.parent === service && p.program.endsWith("/runtime/node")).map((p) => p.pid);
+}
+
+/** Starts a review and waits until every provider stand-in at work is on record. */
 async function startReview(app: Driven, box: Sandbox, goal: string) {
   await app.waitFor(page.ready, "the composer");
   await app.eval(page.typeGoal(goal));
   await app.eval(page.submit);
   await until(async () => (await app.state()).active === 1, "the review to be counted");
-  await until(() => recorded(box).some(alive) && box.dispatches().length > 0, "a provider stand-in");
-  return { helpers: recorded(box), sent: box.dispatches().length };
+  const { servicePID } = await app.state();
+  let helpers: number[] = [];
+  await until(() => {
+    // Two can start at once, and each takes a moment to be written down.
+    helpers = startedBy(servicePID);
+    const known = recorded(box);
+    return helpers.length > 0 && helpers.every((pid) => known.includes(pid)) && box.dispatches().length >= helpers.length;
+  }, "the provider stand-ins");
+  return { helpers, sent: box.dispatches().length };
 }
 /** After an interruption: nothing sent on reopening, nothing left behind. */
 async function assertQuiet(app: Driven, box: Sandbox, goal: string, helpers: number[], sent: number) {
