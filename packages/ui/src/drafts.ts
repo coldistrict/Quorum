@@ -119,8 +119,11 @@ export class DraftKeeper {
     } finally {
       this.sending = false;
     }
-    // A failed save waits for the next change or for the connection to return.
-    if (failed) this.unsaved = true;
+    // The last words of a brief have no next change to bring them along.
+    if (failed) {
+      this.unsaved = true;
+      this.timer ??= setTimeout(() => void this.flush(), 3000);
+    }
     else if (this.again) void this.flush();
   }
 }
