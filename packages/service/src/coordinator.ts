@@ -854,7 +854,8 @@ export class Coordinator {
       }
       if (projection.goal?.workflow === "council") { this.council.recover(runId); continue; }
       if (projection.planning) {
-        if (!projection.actions.length) this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: `planning-recover:${projection.seq}`, payload: { card: { id: `planning_recover_${projection.seq}`, kind: 'needs_input', title: 'Resume saved planning work', body: 'The service restarted. Completed stages and revisions are saved. A pending provider call may have consumed usage without returning a result; retry resumes at the first incomplete stage.', actions: ['Retry collaboration','Cancel'] } } });
+        const sent = Object.values(projection.budgets.provider).some((budget) => budget.consumed > 0);
+        if (!projection.actions.length) this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: `planning-recover:${projection.seq}`, payload: { card: { id: `planning_recover_${projection.seq}`, kind: 'needs_input', title: 'Resume saved planning work', body: sent ? 'The service restarted. Completed stages and revisions are saved. A pending provider call may have consumed usage without returning a result; retry resumes at the first incomplete stage.' : 'The service restarted before this review started. Nothing was sent. Retry starts it.', actions: ['Retry collaboration','Cancel'] } } });
         continue;
       }
       for (const card of projection.actions.filter((action) => action.kind === "permission")) {

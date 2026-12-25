@@ -89,6 +89,7 @@ export function launch(box: Sandbox, env: Record<string, string | undefined> = {
   let id = 0;
   const send = <T>(cmd: string, extra: Record<string, unknown> = {}) =>
     new Promise<T>((done, fail) => {
+      if (child.exitCode !== null || child.signalCode !== null) return fail(new Error("App exited: " + errors));
       const current = ++id;
       const timer = setTimeout(() => fail(new Error(`${cmd} timed out`)), 30_000);
       pending.set(current, {
@@ -121,6 +122,9 @@ export function launch(box: Sandbox, env: Record<string, string | undefined> = {
     state: () => send("state"),
     async quit() {
       await send("quit").catch(() => {});
+      // A running review makes the app ask. Tests that end this way stop it.
+      const gone = await Promise.race([exited.then(() => true), new Promise((r) => setTimeout(r, 1500, false))]);
+      if (!gone) await send("press", { button: "Stop and Quit" }).catch(() => {});
       return exited;
     },
     exited,

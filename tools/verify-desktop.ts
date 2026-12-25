@@ -467,6 +467,187 @@ check("M4 a second review waits its turn and Cancel answers at once", async () =
   }
 });
 
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+async function until(test: () => boolean | Promise<boolean>, what: string, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (!(await test())) {
+    if (Date.now() > end) throw new Error("Timed out waiting for " + what);
+    await pause(100);
+  }
+}
+/** Provider stand-ins the service has on record, as process ids. */
+function recorded(box: Sandbox): number[] {
+  const folder = join(box.support, "processes");
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder)
+    .filter((name) => name.endsWith(".json"))
+    .flatMap((name) => JSON.parse(readFileSync(join(folder, name), "utf8")) as Array<{ pid: number }>)
+    .map((entry) => entry.pid);
+}
+const sheetText = async (app: Driven) => JSON.stringify(await app.send("sheet"));
+const slow = { QUORUM_SIMULATE_DELAY_MS: "2500", QUORUM_SIMULATE_HELPERS: "1" };
+
+/** Starts a review and waits until a provider stand-in is working on it. */
+async function startReview(app: Driven, box: Sandbox, goal: string) {
+  await app.waitFor(page.ready, "the composer");
+  await app.eval(page.typeGoal(goal));
+  await app.eval(page.submit);
+  await until(async () => (await app.state()).active === 1, "the review to be counted");
+  await until(() => recorded(box).some(alive) && box.dispatches().length > 0, "a provider stand-in");
+  return { helpers: recorded(box), sent: box.dispatches().length };
+}
+/** After an interruption: nothing sent on reopening, nothing left behind. */
+async function assertQuiet(app: Driven, box: Sandbox, goal: string, helpers: number[], sent: number) {
+  await app.waitFor(`return document.body.innerText.includes(${JSON.stringify(goal)}) &&
+    document.body.innerText.includes('Resume saved planning work')`, "the saved review");
+  await pause(3_000);
+  assert.equal(box.dispatches().length, sent, "something was sent again without being asked");
+  assert.deepEqual(helpers.filter(alive), [], "a provider stand-in survived");
+}
+async function resume(app: Driven, box: Sandbox, goal: string) {
+  await app.eval(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Retry collaboration').click(); return true`);
+  await finished(app, goal);
+  const keys = box.dispatches().map((call) => call.role + " " + call.key);
+  assert.equal(new Set(keys).size, 7);
+  assert.ok(keys.length <= 8, `${keys.length} calls for 7 stages`);
+}
+
+check("M5 quitting during a review asks; keep running finishes it in the background", async () => {
+  const box = sandbox();
+  const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "900" });
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(page.typeGoal("Keep going"));
+    await app.eval(page.submit);
+    await until(async () => (await app.state()).active === 1, "the review to be counted");
+    await app.send("quit");
+    await until(async () => (await sheetText(app)).includes("A review is still running"), "the question");
+    await app.send("press", { button: "Keep Running" });
+    await until(async () => !(await app.state()).windowVisible, "the window to close");
+    await until(async () => (await app.state()).active === 0, "the review to finish", 40_000);
+    await app.send("reopen");
+    await finished(app, "Keep going");
+    assert.equal(box.dispatches().length, 7);
+    // Waking the Mac refreshes the page and sends nothing.
+    await app.send("system", { notice: "wake" });
+    await pause(1_500);
+    assert.equal(box.dispatches().length, 7);
+    await app.send("quit");
+    assert.equal(await app.exited, 0, "an idle app quits without asking");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M5 stop and quit ends every provider process, and nothing repeats on reopening", async () => {
+  const box = sandbox();
+  let app = launch(box, slow);
+  try {
+    const { helpers, sent } = await startReview(app, box, "Stop me");
+    await app.send("quit");
+    await until(async () => (await sheetText(app)).includes("Stop and Quit"), "the question");
+    const asked = Date.now();
+    await app.send("press", { button: "Stop and Quit" });
+    await app.exited;
+    assert.ok(Date.now() - asked < 25_000, "providers took too long to stop");
+    await until(() => !helpers.some(alive), "the stand-ins to end", 5_000);
+
+    app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "200" });
+    await assertQuiet(app, box, "Stop me", helpers, sent);
+    await resume(app, box, "Stop me");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M5 logging out stops the review without asking", async () => {
+  const box = sandbox();
+  const app = launch(box, slow);
+  try {
+    const { helpers } = await startReview(app, box, "Shutting down");
+    await app.send("system", { notice: "power-off" });
+    await app.send("quit");
+    const code = await Promise.race([app.exited, pause(25_000).then(() => "still running")]);
+    assert.equal(code, 0);
+    await until(() => !helpers.some(alive), "the stand-ins to end", 5_000);
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M5 a crashed service is restarted once and cleans up before anything else", async () => {
+  const box = sandbox();
+  const app = launch(box, slow);
+  try {
+    const { helpers, sent } = await startReview(app, box, "Service crash");
+    const first = (await app.state()).servicePID;
+    process.kill(first, "SIGKILL");
+    await until(async () => (await sheetText(app)).includes("stopped and was restarted"), "the notice");
+    await app.send("press", { button: "OK" });
+    assert.notEqual((await app.state()).servicePID, first);
+    await assertQuiet(app, box, "Service crash", helpers, sent);
+    await resume(app, box, "Service crash");
+    // A second crash straight after waits for the person.
+    process.kill((await app.state()).servicePID, "SIGKILL");
+    await until(async () => (await sheetText(app)).includes("service stopped"), "the second notice");
+    await pause(2_000);
+    assert.equal((await app.state()).servicePID, 0);
+    await app.send("press", { button: "Retry" });
+    await finished(app, "Service crash");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M5 a force-quit app leaves no processes and repeats nothing", async () => {
+  const box = sandbox();
+  let app = launch(box, slow);
+  try {
+    const { helpers, sent } = await startReview(app, box, "Force quit");
+    const service = (await app.state()).servicePID;
+    app.process.kill("SIGKILL");
+    await app.exited;
+    await until(() => !alive(service) && !helpers.some(alive), "the service and stand-ins to end", 30_000);
+    app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "200" });
+    await assertQuiet(app, box, "Force quit", helpers, sent);
+    await resume(app, box, "Force quit");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M5 app and service both killed: the next launch clears what was left", async () => {
+  const box = sandbox();
+  let app = launch(box, slow);
+  try {
+    const { helpers, sent } = await startReview(app, box, "Power cut");
+    const service = (await app.state()).servicePID;
+    // The service first, so it cannot tidy up.
+    process.kill(service, "SIGKILL");
+    app.process.kill("SIGKILL");
+    await app.exited;
+    assert.ok(helpers.some(alive), "expected an orphan for the next launch to clear");
+    app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "200" });
+    await assertQuiet(app, box, "Power cut", helpers, sent);
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
 export async function finished(app: Driven, goal?: string) {
   await app.waitFor(
     `const runs = await (await fetch('/api/runs')).json();

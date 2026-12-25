@@ -108,6 +108,8 @@ export interface CollabServerOptions {
   uiStateFile?: string;
   /** Hold reviews while memory pressure cannot be read. */
   pauseOnUnknownPressure?: boolean;
+  /** A reason to start nothing at all, such as a helper that would not stop. */
+  holdReason?: () => string | null;
   /** Verification only: stands in for the system's memory reading. */
   memoryPressure?: () => Promise<ResourceSample["memoryPressure"]>;
   /** The user's installed Gemini runtime, when there is no checkout copy. */
@@ -380,7 +382,10 @@ export function createCollabServer(options: CollabServerOptions) {
     ...(options.planning ? { planning: options.planning } : {}),
     codexBinary,
     ...(options.environment ? { environment: options.environment } : {}),
-    resourceState: () => resources.current(),
+    resourceState: () => {
+      const held = options.holdReason?.();
+      return held ? { ...resources.current(), admitHeavyWork: false, reason: held } : resources.current();
+    },
     publish,
     publishActivity,
     publishIdentity,

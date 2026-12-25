@@ -8,6 +8,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var active = 0
     private var activity: NSObjectProtocol?
     private var stopping = false
+    /// Set when the Mac is logging out or shutting down: nothing to ask then.
+    private var sessionEnding = false
+    private var stopConfirmed = false
+    private var lastRestart: Date?
+    /// Said once the restarted service has its window back.
+    private var restarted = false
     private var renewals: [Int: (String?) -> Void] = [:]
     private var renewalID = 0
     private let signIn = SignIn()
@@ -31,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.show()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(willPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)
         #if AUTOMATION
         automation = Automation(window: main, delegate: self)
         #endif
@@ -112,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             config["delayMs"] = delay
         }
         #if AUTOMATION
+        config["helpers"] = ProcessInfo.processInfo.environment["QUORUM_SIMULATE_HELPERS"] == "1"
         if let lifetime = ProcessInfo.processInfo.environment["QUORUM_SESSION_MS"].flatMap(Int.init) {
             config["sessionLifetimeMs"] = lifetime
         }
@@ -129,6 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   url.host == "127.0.0.1", let capability = message["capability"] as? String else { return }
             serviceURL = url
             main.load(url: url, capability: capability)
+            if restarted {
+                restarted = false
+                after(0.5) { [weak self] in self?.reportRestart() }
+            }
         case "capability":
             if let id = message["id"] as? Int {
                 renewals.removeValue(forKey: id)?(message["capability"] as? String)
@@ -207,20 +220,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
             return
         }
-        main.showStatus("Quorum's service stopped",
-                        "Saved work is kept, and nothing will be sent again on its own. Quit and reopen Quorum to continue.")
-        main.show()
+        // One restart on its own; a second failure soon after waits for the person.
+        if serviceURL != nil, let folder = openingFolder, lastRestart.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
+            lastRestart = Date()
+            restarted = true
+            serviceURL = nil
+            main.showStatus("Restarting Quorum's service…", "Saved work is kept. Nothing is sent again on its own.")
+            // The new service first ends any provider process the old one left.
+            startService(folder)
+            return
+        }
+        serviceURL = nil
+        offerRecovery("Quorum's service stopped",
+                      "Saved work is kept, and nothing will be sent again on its own.", allowEmpty: false)
+    }
+
+    private func reportRestart() {
+        guard main.window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Quorum's service stopped and was restarted"
+        alert.informativeText =
+            "Saved work is kept and nothing was sent again. A review that was running waits for you to resume it."
+        alert.beginSheetModal(for: main.window)
     }
 
     // MARK: Application
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if active > 0 && !stopConfirmed && !sessionEnding && !systemIsQuitting() {
+            askBeforeStopping()
+            return .terminateCancel
+        }
         signIn.cancel()
         guard let service, !service.exited else { return .terminateNow }
         stopping = true
         service.send(["type": "stop"])
         after(25) { [weak service] in service?.kill() }
         return .terminateLater
+    }
+
+    /// Logout, restart and shutdown say why in the quit event.
+    private func systemIsQuitting() -> Bool {
+        let reason = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue
+        return [kAELogOut, kAEReallyLogOut, kAERestart, kAEShowRestartDialog, kAEShutDown, kAEShowShutdownDialog]
+            .contains { reason == OSType($0) }
+    }
+
+    private func askBeforeStopping() {
+        main.show()
+        guard main.window.attachedSheet == nil else { return NSSound.beep() }
+        let alert = NSAlert()
+        alert.messageText = active == 1 ? "A review is still running" : "\(active) reviews are still running"
+        alert.informativeText =
+            "Keep running closes the window and lets it finish. Stopping interrupts it; saved stages are kept "
+            + "and nothing is sent again unless you resume."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Stop and Quit")
+        alert.beginSheetModal(for: main.window) { [weak self] response in
+            guard let self else { return }
+            if response == .alertSecondButtonReturn {
+                self.stopConfirmed = true
+                after(0.1) { NSApp.terminate(nil) }
+            } else {
+                self.main.window.orderOut(nil)
+            }
+        }
+    }
+
+    @objc private func willPowerOff() {
+        sessionEnding = true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

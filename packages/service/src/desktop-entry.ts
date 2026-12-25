@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { CriticPort } from "@collab/contracts";
+import { ProcessLedger } from "./processes.ts";
 import { createCollabServer } from "./server.ts";
 import { DATABASE, StateBlocked, claimState, openDatabase } from "./state.ts";
 
@@ -21,9 +22,13 @@ export interface DesktopConfig {
   /** Simulated providers for verification. Never allowed on real history. */
   simulate?: boolean;
   delayMs?: number;
+  /** Simulated calls start a helper process, to exercise clean-up. */
+  helpers?: boolean;
   /** Shortened only by simulated verification of session renewal. */
   sessionLifetimeMs?: number;
 }
+
+const STOP_DEADLINE_MS = 20_000;
 
 // Libraries may print. Keep stdout for the protocol alone.
 const write = process.stdout.write.bind(process.stdout);
@@ -41,7 +46,7 @@ async function start(config: DesktopConfig) {
   if (config.simulate) {
     const { assertDisposable, simulatedCritic, simulatedPort } = await import("./simulate.ts");
     assertDisposable(stateDir);
-    const options = { log: join(stateDir, "dispatches.jsonl"), delayMs: config.delayMs ?? 400 };
+    const options = { log: join(stateDir, "dispatches.jsonl"), delayMs: config.delayMs ?? 400, helpers: config.helpers === true };
     simulation = { critic: simulatedCritic(options), factory: () => simulatedPort(options) };
   }
 
@@ -58,7 +63,17 @@ async function start(config: DesktopConfig) {
     throw error;
   }
 
+  // Nothing is dispatched until whatever an earlier service left is accounted for.
+  const ledger = new ProcessLedger(join(config.supportDir, "processes", claim.key + ".json"));
+  const survivors = await ledger.stopSurvivors();
+  if (survivors.stopped.length) process.stderr.write(`stopped ${survivors.stopped.length} helpers left behind\n`);
+  const held = survivors.remaining.length
+    ? `A provider process from an earlier session would not stop (process ${survivors.remaining.map((p) => p.pid).join(", ")}). Restart your Mac before starting new reviews.`
+    : null;
+  ledger.watch();
+
   const app = createCollabServer({
+    holdReason: () => held,
     stateFile: join(stateDir, DATABASE),
     database: opened.database,
     planningOnly: true,
@@ -111,7 +126,15 @@ async function start(config: DesktopConfig) {
     async close() {
       clearInterval(activity);
       for (const done of pickers.values()) done(null);
-      await app.close();
+      // Providers are asked to stop first. After the deadline, the ones still
+      // verifiably ours are ended, then storage is released.
+      let finished = false;
+      const closing = app.close().then(() => (finished = true));
+      await Promise.race([closing, new Promise((done) => setTimeout(done, STOP_DEADLINE_MS).unref())]);
+      const left = await ledger.stopSurvivors(1_000);
+      if (!finished) await Promise.race([closing, new Promise((done) => setTimeout(done, 2_000).unref())]);
+      ledger.close();
+      if (left.remaining.length) process.stderr.write("a helper would not stop\n");
       await claim.release();
     }
   };

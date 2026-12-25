@@ -100,6 +100,12 @@ final class Automation {
         case "signin":
             delegate.automationSignIn(message["provider"] as? String ?? "")
             reply(["id": id, "result": true])
+        case "system":
+            // Stand-ins for notices only macOS can send.
+            let name = message["notice"] as? String == "power-off"
+                ? NSWorkspace.willPowerOffNotification : NSWorkspace.didWakeNotification
+            NSWorkspace.shared.notificationCenter.post(name: name, object: NSWorkspace.shared)
+            reply(["id": id, "result": true])
         case "state":
             reply(["id": id, "result": delegate.automationState])
         case "close-window":
