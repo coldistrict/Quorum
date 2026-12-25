@@ -1,9 +1,9 @@
 import { appName } from "./desktop.ts";
 import { Copy, Check, FileText } from "lucide-preact";
-import { councilStatus, assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo } from "./ui.tsx";
+import { councilLabel, Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo } from "./ui.tsx";
 
 /** Safe Markdown subset: all source text remains Preact text nodes, never innerHTML. */
 function inline(text: string) {
@@ -546,7 +546,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
                 const request = ++copyRequest.current;
                 let label = "Copied";
                 try { await navigator.clipboard.writeText("# " + doc.title + "\n\n" + doc.body +
-                  (run.council ? "\n\nVersion " + doc.number + " · Both approved · " + fulfillmentLabel + " · Council · " + councilStatus(run.council) +
+                  (run.council ? "\n\nVersion " + doc.number + " · Both approved · " + fulfillmentLabel + " · Council · " + councilLabel(run.council) +
                   (Object.values(run.council.packets).some(p=>p.route==="manual") ? " · Manual exchange unverified":"") : "")); }
                 catch { label = "Copy failed"; }
                 if (request === copyRequest.current) setCopy({ revision: doc.revision, label });

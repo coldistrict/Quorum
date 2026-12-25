@@ -7,7 +7,7 @@ import { bootstrap, readWithSession, waitForStream, withSessionLock } from "./se
 import { appName, desktop, renewDesktopSession, sessionEnded, signIn } from "./desktop.ts";
 import { applyFields, loadSavedState, readFields, type SavedState } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
-import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
+import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, firstLine, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { ReviewSettings, reviewNames } from "./review-settings.tsx";
@@ -375,8 +375,9 @@ function ActionDrawer({
                 }}
               />
               <small>
-                Required for: {action.requiresDetailsFor.join(", ")}.
-                {action.requiresDetailsFor.length === 1 && ` ⌘ / Ctrl + Enter selects “${action.requiresDetailsFor[0]}”.`}
+                {action.requiresDetailsFor.length === 1
+                  ? `${desktop ? "⌘ Return" : "⌘ / Ctrl + Enter"} selects “${action.requiresDetailsFor[0]}”.`
+                  : `Needed for ${action.requiresDetailsFor.join(" or ")}.`}
               </small>
             </label>
           ) : null}
@@ -412,7 +413,7 @@ function ActionDrawer({
                     !(details[action.id] ?? "").trim()
                   }
                 >
-                  {armed ? "Click again to cancel the whole run" : label}
+                  {armed ? "Click again to cancel the whole run" : isCancel ? "Cancel review" : label}
                 </button>
               );
             })}
@@ -923,10 +924,13 @@ function RunHeader({
 }) {
   const status = !connected && !run.completedAt ? { label: "Reconnecting", tone: "muted" as const } : runStatus(run);
   const started = run.goal?.createdAt;
+  // The first line of a brief is its title; the rest follows in body type.
   // A long brief is clamped so the run's status and answer stay near the top;
   // the full text remains in the heading for assistive technology and tests.
-  const goalText = run.goal?.goal ?? "";
-  const longBrief = goalText.length > 240;
+  const goalText = (run.goal?.goal ?? "").trim();
+  const title = firstLine(goalText);
+  const details = goalText.slice(goalText.indexOf(title) + title.length);
+  const longBrief = goalText.length > 240 || goalText.split("\n").length > 4;
   const [briefExpanded, setBriefExpanded] = useState(false);
   useEffect(() => setBriefExpanded(false), [run.runId]);
   const calls = run.council?.attempts.length ?? Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
@@ -974,9 +978,10 @@ function RunHeader({
           <h2
             id="run-goal-heading"
             tabIndex={-1}
-            class={longBrief && !briefExpanded ? "brief-clamped" : undefined}
+            class={[title.length > 90 && "brief-long", longBrief && !briefExpanded && "brief-clamped"].filter(Boolean).join(" ") || undefined}
           >
-            {goalText}
+            <span class="brief-title">{title}</span>
+            {details ? <span class="brief-rest">{details}</span> : null}
           </h2>
           {longBrief ? (
             <button
@@ -1594,7 +1599,9 @@ export function App() {
   function focusSelectedRun(): void {
     if (selected && focusRun.current) {
       focusRun.current = false;
-      document.getElementById("run-goal-heading")?.focus();
+      // Another task starts at its top, wherever the last one was scrolled to.
+      window.scrollTo(0, 0);
+      document.getElementById("run-goal-heading")?.focus({ preventScroll: true });
     }
   }
   useLayoutEffect(() => {
@@ -1841,6 +1848,7 @@ export function App() {
   }, []);
 
   // Menu commands and wake-from-sleep arrive from the app.
+  const exportCommand = useRef<() => void>(() => {});
   useEffect(() => {
     if (!desktop) return;
     const handle = (event: Event) => {
@@ -1854,7 +1862,7 @@ export function App() {
         const box = () => document.querySelector<HTMLInputElement>('input[aria-label="Search projects and tasks"]');
         if (!box()?.offsetParent) document.querySelector<HTMLButtonElement>(".history-toggle")?.click();
         setTimeout(() => box()?.focus(), 0);
-      }
+      } else if (name === "export") exportCommand.current();
     };
     window.addEventListener("quorum-command", handle);
     return () => window.removeEventListener("quorum-command", handle);
@@ -2041,8 +2049,15 @@ export function App() {
     if (!selected) return;
     setExportOutcome(null);
     const result = await runAction<{ destination: string }>("export", "Unable to export the collaboration.");
-    if (result) setExportOutcome({ runId: selected.runId, destination: result.destination });
+    if (!result) return;
+    setExportOutcome({ runId: selected.runId, destination: result.destination });
+    // The export buttons and the menu can be far below where the path appears.
+    requestAnimationFrame(() => document.querySelector(".export-note")?.scrollIntoView({ block: "nearest" }));
   }
+  exportCommand.current = () => {
+    if (selected) void exportRun();
+    else setNotice("Open a collaboration first, then export it.");
+  };
 
   function openCouncil(run:RunProjection) {
     setRuns(current => mergeRun(current,run));
@@ -2134,7 +2149,7 @@ export function App() {
           <div class="workspace-bar">
             <div class="breadcrumb">
               <Layers size={16} aria-hidden="true"/> <span>Workspace</span><ChevronRight size={14} aria-hidden="true"/>
-              {selected ? <span aria-label="Collaboration project"><strong title={selected.goal?.workspace}>{projectName(selected)}</strong></span> : <strong>New task</strong>}
+              {selected ? <span aria-label="Collaboration project"><strong title={selected.goal?.workspace}>{projectName(selected)}</strong></span> : <strong>New collaboration</strong>}
             </div>
             {!legacyDemo && <Guide/>}
             <span class={connected ? "stream-badge" : "stream-badge stale"}><Radio size={15}/>{connected ? "Live" : "Connecting"}</span>

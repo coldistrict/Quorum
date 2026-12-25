@@ -1,27 +1,37 @@
 import { appName } from "./desktop.ts";
 import { useEffect, useState } from "preact/hooks";
 import {
-  councilStatus,
   effectivePlanning,
   type CouncilPreview,
   type CouncilSelection,
   type CriticReadiness,
   type RunProjection
 } from "@collab/contracts";
-import { effortLabel, Icon, PROVIDER_NAME, ReportedSettings } from "./ui.tsx";
+import { councilLabel, effortLabel, humanize, Icon, PROVIDER_NAME, ReportedSettings } from "./ui.tsx";
 import { projectName } from "./projects.tsx";
+
+const STAGE_NAME: Record<string, string> = {
+  critique: "Critique", respond: "Response to findings", reconcile: "Combined response",
+  confirm: "Response check", final: "Final check",
+};
+
+function statusWord(status: string) {
+  if (status === "ok") return "Completed";
+  if (status === "active") return "Working";
+  return humanize(status).replace(/^./, (letter) => letter.toUpperCase());
+}
 
 export function CouncilActivity({ run }: { run: RunProjection }) {
   const c = run.council!;
   return (
     <aside class="activity-rail council" aria-label="Council activity">
       <section class="card activity-card">
+        <h3>Council activity</h3>
         <small>
           Version {effectivePlanning(run)!.documents[0]!.number} · Both approved ·{" "}
           {run.goal!.completionEvidence.length ? "Requirements met" : "No requirements"}
         </small>
-        <h3>Council activity</h3>
-        <p role="status">{councilStatus(c)}</p>
+        <p role="status">{councilLabel(c)}</p>
         <p>
           {c.attempts.length} of 9 calls reserved · {Math.ceil(c.usedMs / 1000)} of 3,600 seconds used
         </p>
@@ -30,9 +40,9 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
           {c.attempts.map((a) => (
             <li key={a.id}>
               <strong>{a.role === "gemini" ? "Gemini" : PROVIDER_NAME[a.role]}</strong> ·{" "}
-              {a.stage.split(":")[0]}
+              {STAGE_NAME[a.stage.split(":")[0]!] ?? a.stage}
               <p>
-                {a.status} ·{" "}
+                {statusWord(a.status)} ·{" "}
                 {a.durationMs == null
                   ? "deadline " + new Date(a.deadline).toLocaleTimeString()
                   : (a.durationMs / 1000).toFixed(1) + " s"}
@@ -61,6 +71,7 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
           .map((p) => (
             <details key={p.phase}>
               <summary>
+                <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
                 {p.phase === "final" ? "Final check" : "Critique"} · {p.route}
               </summary>
               <p>
@@ -101,7 +112,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
             </summary>
             <div>
               <small>
-                {packet.model} · {attempt.status === "ok" ? "Completed" : attempt.status}
+                {packet.model} · {statusWord(attempt.status)}
               </small>
               <strong>Gemini response</strong>
               {findings ? (
@@ -127,7 +138,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
                       <p>{f.correction}</p>
                       {f.references.map((ref) => (
                         <small key={ref.id}>
-                          {ref.id} · {ref.quote ? "“" + ref.quote + "”" : "Missing " + ref.omission}
+                          {ref.id} · {ref.quote ? "“" + ref.quote + "”" : "Missing: " + ref.omission}
                         </small>
                       ))}
                     </div>
@@ -171,7 +182,7 @@ function Findings({ run }: { run: RunProjection }) {
             </p>
             {f.references.map((r) => (
               <p key={r.id}>
-                <strong>{r.id}</strong> {r.quote ? "“" + r.quote + "”" : "Missing " + r.omission}
+                <strong>{r.id}</strong> · {r.quote ? "“" + r.quote + "”" : "Missing: " + r.omission}
               </p>
             ))}
             {f.id.startsWith("N") ? (
@@ -279,7 +290,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
   if (linked)
     return (
       <button type="button" class="btn" onClick={() => open(linked)}>
-        Open Council · {councilStatus(linked.council!)}
+        Open Council · {councilLabel(linked.council!)}
       </button>
     );
   if (!c && run.goal?.autoCouncil)
@@ -352,7 +363,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
           {c && (
             <>
               <p role="status" class="council-state">
-                <strong>{councilStatus(c)}</strong> · Last agreed version {doc!.number} · Both approved ·{" "}
+                <strong>{councilLabel(c)}</strong> · Last agreed version {doc!.number} · Both approved ·{" "}
                 {run.goal!.completionEvidence.length ? "Requirements met" : "No requirements"}
               </p>
               {c.automatic && (
@@ -371,6 +382,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
               {candidate && (
                 <details>
                   <summary>
+                    <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
                     {c.outcome?.confirmed ? "Compare versions" : "Provisional candidate · not approved"}
                   </summary>
                   <div class="council-compare">
@@ -471,7 +483,10 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
               )}
               {evidence.length > 0 && (
                 <details>
-                  <summary>Optional redacted evidence · {selection.evidence.length} selected</summary>
+                  <summary>
+                    <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
+                    Optional redacted evidence · {selection.evidence.length} selected
+                  </summary>
                   {evidence.map((e) => (
                     <label class="council-choice" key={e.id}>
                       <input
