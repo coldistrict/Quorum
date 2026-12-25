@@ -42,7 +42,7 @@ import { AdvisorNotes } from "./advisor/notes.ts";
 import { AdvisorService, realAdvisorPorts } from "./advisor/service.ts";
 import { composeOverheadView } from "./overhead-notice.ts";
 import { EventFeed } from "./event-feed.ts";
-import { noticeKind, shortTitle, type Notice } from "./notices.ts";
+import { isWorking, noticeKind, shortTitle, type Notice } from "./notices.ts";
 import {
   readMacMemoryPressure,
   ResourceGovernor,
@@ -120,7 +120,7 @@ export interface CollabServerOptions {
   /** Verification only: stands in for the system's memory reading. */
   memoryPressure?: () => Promise<ResourceSample["memoryPressure"]>;
   /** Told how many reviews are running or will continue, when that changes. */
-  onActivity?: (active: number) => void;
+  onActivity?: (active: number, working: boolean) => void;
   /** Told when a review worked on since this start finishes, stops or waits for the person. */
   onNotice?: (notice: Notice) => void;
   /** The user's installed Gemini runtime, when there is no checkout copy. */
@@ -308,7 +308,12 @@ export function createCollabServer(options: CollabServerOptions) {
     feed.send("system", systemState());
   }
 
-  let reportedActivity = 0;
+  let reported = "0 false";
+  /** Not while the one review is held for memory or waits for the person. */
+  const working = (): boolean => {
+    const id = slot?.current;
+    return Boolean(id && !memory.has(id) && isWorking(store.projection(id)));
+  };
   const reviewsToNote = new Set<string>();
   const noted = new Map<string, string>();
   let noting = false;
@@ -324,7 +329,11 @@ export function createCollabServer(options: CollabServerOptions) {
       noting = false;
       if (closing) return;
       const active = activeReviews();
-      if (active !== reportedActivity) options.onActivity?.((reportedActivity = active));
+      const busy = active > 0 && working();
+      if (`${active} ${busy}` !== reported) {
+        reported = `${active} ${busy}`;
+        options.onActivity?.(active, busy);
+      }
       monitor.wake();
       const runs = [...reviewsToNote];
       reviewsToNote.clear();

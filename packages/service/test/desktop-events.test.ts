@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ResourceSample } from "../src/resources.ts";
-import { noticeKind, shortTitle, type Notice } from "../src/notices.ts";
+import { isWorking, noticeKind, shortTitle, type Notice } from "../src/notices.ts";
 import { createCollabServer, type CollabServerOptions } from "../src/server.ts";
 import { SIMULATED, simulatedCritic, simulatedPort } from "../src/simulate.ts";
 
@@ -19,7 +19,7 @@ async function app(extra: Partial<CollabServerOptions> & { delayMs?: number; clo
   const { delayMs = 0, closeMs = 0, ...options } = extra;
   const directory = mkdtempSync(join(tmpdir(), "quorum-events-"));
   const log = join(directory, "calls.jsonl");
-  const activity: number[] = [];
+  const activity: Array<[active: number, working: boolean]> = [];
   const notices: Notice[] = [];
   const server = createCollabServer({
     stateFile: join(directory, "collab.sqlite"),
@@ -33,7 +33,7 @@ async function app(extra: Partial<CollabServerOptions> & { delayMs?: number; clo
       ...simulatedPort({ log, delayMs }),
       close: () => new Promise((done) => setTimeout(done, closeMs))
     }) },
-    onActivity: (active) => activity.push(active),
+    onActivity: (active, working) => activity.push([active, working]),
     onNotice: (notice) => notices.push(notice),
     ...options
   });
@@ -135,11 +135,61 @@ describe("what the app is told", () => {
     const server = await app({ delayMs: 20 });
     server.coordinator.createRun({ goal: "One", planningModels: models });
     const second = server.coordinator.createRun({ goal: "Two", planningModels: models });
-    await expect.poll(() => server.activity, { timeout: 2_000 }).toEqual([1]);
+    await expect.poll(() => server.activity, { timeout: 2_000 }).toEqual([[1, true]]);
     await expect.poll(() => server.store.projection(second).completedAt, { timeout: 10_000 }).toBeTruthy();
-    await expect.poll(() => server.activity.at(-1)).toBe(0);
+    await expect.poll(() => server.activity.at(-1)).toEqual([0, false]);
     expect(server.coordinator.activeCount()).toBe(0);
+    // Handing the turn to a queued review is not a pause.
+    expect(server.activity.slice(0, -1).every(([, working]) => working)).toBe(true);
   }, 20_000);
+
+  it("does not call a review working while it is held for memory", async () => {
+    let reading: ResourceSample["memoryPressure"] = "red";
+    const server = await app({ memoryPressure: async () => reading, delayMs: 20, memoryHoldTiming: { settleMs: 1_500, maxMs: 1_500 } });
+    const id = server.coordinator.createRun({ goal: "Held", planningModels: models });
+    await expect.poll(() => server.activity.at(-1), { timeout: 5_000 }).toEqual([1, false]);
+    await settle(1_200);
+    expect(server.activity.at(-1)).toEqual([1, false]);
+    const before = server.activity.length;
+    reading = "green";
+    await expect.poll(() => server.store.projection(id).completedAt, { timeout: 15_000 }).toBeTruthy();
+    await expect.poll(() => server.activity.at(-1)).toEqual([0, false]);
+    expect(server.activity.slice(before)).toEqual([[1, true], [0, false]]);
+  }, 30_000);
+
+  it("does not call a review working while Codex waits for an answer in its call", async () => {
+    let answered: Promise<unknown> | undefined;
+    const log = join(tmpdir(), `quorum-question-${process.pid}.jsonl`);
+    cleanups.push(() => rmSync(log, { force: true }));
+    const port = simulatedPort({ log, delayMs: 20 });
+    const server = await app({ planning: { codexBinary: "/unused", portFactory: (runId) => ({
+      ...port,
+      async call(input) {
+        if (input.role === "codex" && !answered) {
+          answered = (server.coordinator as any).handleCodexServerRequest(runId, {
+            method: "item/tool/requestUserInput", params: { questions: [{ id: "hours", question: "Hours?" }] }
+          });
+          await answered;
+        }
+        return port.call(input);
+      }
+    }) } });
+    const id = server.coordinator.createRun({ goal: "Asks", planningModels: models });
+    await expect.poll(() => server.activity.at(-1), { timeout: 5_000 }).toEqual([1, false]);
+    await server.coordinator.decideAction(id, server.store.projection(id).actions[0]!.id, "Answer", "Two");
+    await expect.poll(() => server.activity.at(-1)).toEqual([1, true]);
+    await expect.poll(() => server.store.projection(id).completedAt, { timeout: 10_000 }).toBeTruthy();
+    await expect.poll(() => server.activity.at(-1)).toEqual([0, false]);
+  }, 30_000);
+
+  it("calls it working while the other provider's call goes on beside a question", () => {
+    const run = (codex: string, claude: string, actions: unknown[]) =>
+      isWorking({ actions, workers: { codex: { state: codex }, claude: { state: claude } } } as never);
+    expect(run("waiting_user_input", "working", [{}])).toBe(true);
+    expect(run("waiting_user_input", "waiting_handoff", [{}])).toBe(false);
+    // Between calls nobody is working, but the review is not waiting either.
+    expect(run("waiting_handoff", "waiting_handoff", [])).toBe(true);
+  });
 
   it("reports a review that finished, waits for an answer or stopped, once each", async () => {
     const server = await app();
