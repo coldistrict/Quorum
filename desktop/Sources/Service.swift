@@ -1,5 +1,5 @@
 import CryptoKit
-import Foundation
+import AppKit
 
 /// Where this copy of the app keeps its own files. Overrides exist so tests can
 /// run against throwaway folders without touching the person's history.
@@ -94,15 +94,26 @@ enum ServiceError: Error {
 /// shell profile can reroute a provider to paid API access.
 final class Service {
     var onMessage: (([String: Any]) -> Void)?
-    var onExit: ((Int32) -> Void)?
+    var onExit: (() -> Void)?
+    var onFailure: ((ServiceError) -> Void)?
 
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
+    private var log: FileHandle?
     private var buffer = Data()
     private(set) var exited = false
+    /// Set once this service's end is wanted or explained.
+    private var ending = false
 
-    var processIdentifier: Int32 { process.processIdentifier }
+    var processIdentifier: Int32 { process.isRunning ? process.processIdentifier : 0 }
+
+    init() {
+        // The service can die between any check and a write to it. That has to
+        // be an error here, not a signal that ends the app. Set on this pipe
+        // alone, because children would inherit a process-wide setting.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    }
 
     static func environment(_ source: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var result = [
@@ -129,22 +140,38 @@ final class Service {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    func start(resources: URL, locations: Locations) throws {
+    /// Checks the bundled runtime, starts it and sends `first`. The check reads
+    /// 100 MB, so it happens away from the main thread, before anything runs.
+    func start(resources: URL, locations: Locations, first: [String: Any]) {
         let node = resources.appendingPathComponent("runtime/node")
         let app = resources.appendingPathComponent("app")
-        let pins = try JSONSerialization.jsonObject(
-            with: Data(contentsOf: app.appendingPathComponent("pin-manifest.json"))) as? [String: Any]
-        let expected = (pins?["desktopNode"] as? [String: Any])?["sha256"] as? String
-        guard let expected, try Service.digest(of: node) == expected else { throw ServiceError.runtimeChanged }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pins = (try? Data(contentsOf: app.appendingPathComponent("pin-manifest.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let expected = (pins?["desktopNode"] as? [String: Any])?["sha256"] as? String
+            let genuine = expected != nil && (try? Service.digest(of: node)) == expected
+            onMain {
+                // Stopped while it was being checked: it never ran.
+                guard let self, !self.exited else { return }
+                do {
+                    guard genuine else { throw ServiceError.runtimeChanged }
+                    try self.run(node, app, locations)
+                    self.send(first)
+                } catch {
+                    self.exited = true
+                    self.onFailure?(error as? ServiceError ?? .cannotStart(error.localizedDescription))
+                }
+            }
+        }
+    }
 
-        let logs = locations.support.appendingPathComponent("logs", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let log = logs.appendingPathComponent("service.log")
-        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-
+    private func run(_ node: URL, _ app: URL, _ locations: Locations) throws {
+        let log = try ServiceLog.open(in: locations.support.appendingPathComponent("logs", isDirectory: true))
+        self.log = log
         process.executableURL = node
-        process.arguments = [app.appendingPathComponent("packages/service/src/desktop-entry.js").path]
+        // Its storage is Node's own SQLite, which announces itself at every start.
+        process.arguments = ["--disable-warning=ExperimentalWarning",
+                             app.appendingPathComponent("packages/service/src/desktop-entry.js").path]
         #if AUTOMATION
         // A packaged check may add stand-in provider processes of its own.
         if let preload = ProcessInfo.processInfo.environment["QUORUM_SERVICE_PRELOAD"] {
@@ -155,7 +182,7 @@ final class Service {
         process.currentDirectoryURL = locations.support
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = try FileHandle(forWritingTo: log)
+        process.standardError = log
 
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -166,12 +193,17 @@ final class Service {
             onMain { self?.receive(data) }
         }
         process.terminationHandler = { [weak self] process in
-            let status = process.terminationStatus
+            let signalled = process.terminationReason == .uncaughtSignal
+            let how = (signalled ? "signal " : "code ") + String(process.terminationStatus)
             // Let the last lines be delivered before reporting the exit.
             onMain {
                 after(0.1) {
-                    self?.exited = true
-                    self?.onExit?(status)
+                    guard let self else { return }
+                    self.exited = true
+                    if !self.ending {
+                        ServiceLog.note("The service ended unexpectedly (\(how)). Quorum build \(buildCommit).", to: self.log)
+                    }
+                    self.onExit?()
                 }
             }
         }
@@ -184,6 +216,8 @@ final class Service {
             let line = buffer.subdata(in: buffer.startIndex..<end)
             buffer.removeSubrange(buffer.startIndex...end)
             if let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+                // It explains itself, then ends.
+                if message["type"] as? String == "blocked" { ending = true }
                 onMessage?(message)
             }
         }
@@ -196,12 +230,42 @@ final class Service {
         try? input.fileHandleForWriting.write(contentsOf: data)
     }
 
-    /// Ends the service without waiting for it to agree.
-    func terminate() {
-        if process.isRunning { process.terminate() }
+    /// Asks the service to end its providers and itself. After 25 seconds it is
+    /// ended anyway. `onExit` follows either way.
+    func stop() {
+        guard !exited, !ending else { return }
+        ending = true
+        guard process.isRunning else {
+            // Still being checked, or its exit is already on the way.
+            if process.executableURL == nil {
+                exited = true
+                onMain { self.onExit?() }
+            }
+            return
+        }
+        send(["type": "stop"])
+        after(25) { [weak self] in self?.kill() }
     }
 
-    func kill() {
+    private func kill() {
         if process.isRunning { Foundation.kill(process.processIdentifier, SIGKILL) }
     }
+
+    #if AUTOMATION
+    /// Ends the service and goes on writing to it, as the app does when it has
+    /// something to say in the moment before macOS reports the exit.
+    func crashWhileWriting() -> Bool {
+        guard process.isRunning else { return false }
+        Foundation.kill(process.processIdentifier, SIGKILL)
+        var writes = 0
+        while process.isRunning && writes < 200_000 {
+            send(["type": "noop"])
+            writes += 1
+        }
+        return true
+    }
+    #endif
 }
+
+/// The commit this copy was built from, as the build recorded it.
+let buildCommit = Bundle.main.object(forInfoDictionaryKey: "QuorumCommit") as? String ?? "unknown"

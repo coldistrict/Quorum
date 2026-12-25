@@ -13,14 +13,30 @@ final class Automation {
     init(window: MainWindow, delegate: AppDelegate) {
         self.window = window
         self.delegate = delegate
+        // A test can end at any moment. That must not look like a crash here.
+        _ = fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1)
+        var info = stat()
+        fstat(STDIN_FILENO, &info)
+        let driven = [S_IFIFO, S_IFSOCK].contains(info.st_mode & S_IFMT)
         FileHandle.standardInput.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
+                // Nobody is left to quit it, or to answer what it asks.
+                if driven { onMain { self?.delegate.automationAbandoned() } }
                 return
             }
             onMain { self?.receive(data) }
         }
+    }
+
+    /// WebKit's helpers belong to launchd, so only WebKit can say which are ours.
+    private func webProcesses() -> [String: Int] {
+        func pid(_ object: NSObject, _ name: String) -> Int {
+            object.responds(to: NSSelectorFromString(name)) ? object.value(forKey: name) as? Int ?? 0 : 0
+        }
+        return ["page": pid(window.webView, "_webProcessIdentifier"), "gpu": pid(window.webView, "_gpuProcessIdentifier"),
+                "network": pid(window.webView.configuration.websiteDataStore, "_networkProcessIdentifier")]
     }
 
     private func views<View: NSView>(of type: View.Type, in window: NSWindow?) -> [View] {
@@ -43,7 +59,7 @@ final class Automation {
     private func reply(_ value: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: value) else { return }
         data.append(0x0A)
-        FileHandle.standardOutput.write(data)
+        try? FileHandle.standardOutput.write(contentsOf: data)
     }
 
     private func receive(_ data: Data) {
@@ -113,14 +129,22 @@ final class Automation {
             NSWorkspace.shared.notificationCenter.post(name: name, object: NSWorkspace.shared)
             reply(["id": id, "result": true])
         case "state":
-            reply(["id": id, "result": delegate.automationState])
+            var state = delegate.automationState
+            state["processes"] = webProcesses()
+            state["windowUncovered"] = window.window.occlusionState.contains(.visible)
+            reply(["id": id, "result": state])
         case "menu":
             // Chooses a menu item as a click would, by "Menu/Item" title.
             let path = (message["item"] as? String ?? "").split(separator: "/").map(String.init)
             let menu = path.count == 2 ? NSApp.mainMenu?.items.first { $0.submenu?.title == path[0] }?.submenu : nil
+            menu?.update()
+            let item = menu?.item(withTitle: path.last ?? "")
             let index = menu.map { $0.indexOfItem(withTitle: path[1]) } ?? -1
-            if index >= 0 { menu?.performActionForItem(at: index) }
-            reply(["id": id, "result": index >= 0 ? ["zoom": Double(window.webView.pageZoom)] : NSNull()])
+            // A person cannot choose one that is dimmed, and may only look.
+            let enabled = item?.isEnabled == true
+            if enabled && message["look"] == nil { menu?.performActionForItem(at: index) }
+            reply(["id": id, "result": item == nil ? NSNull()
+                : ["enabled": enabled, "zoom": Double(window.webView.pageZoom)] as [String: Any]])
         case "close-window":
             window.window.performClose(nil)
             reply(["id": id, "result": true])
@@ -129,7 +153,36 @@ final class Automation {
             reply(["id": id, "result": true])
         case "quit":
             reply(["id": id, "result": true])
-            NSApp.terminate(nil)
+            guard let reason = message["event"] as? String else { return NSApp.terminate(nil) }
+            // As macOS asks: by an event, which says why when the session ends.
+            let event = NSAppleEventDescriptor.appleEvent(
+                withEventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
+                targetDescriptor: .currentProcess(), returnID: AEReturnID(kAutoGenerateReturnID),
+                transactionID: AETransactionID(kAnyTransactionID))
+            if reason == "log-out" {
+                event.setAttribute(NSAppleEventDescriptor(enumCode: OSType(kAEReallyLogOut)), forKeyword: AEKeyword(kAEQuitReason))
+            }
+            _ = try? event.sendEvent(options: .noReply, timeout: 1)
+        case "notice":
+            // Clicks a notice about a review.
+            delegate.automationOpenNotice(message["runId"] as? String)
+            reply(["id": id, "result": true])
+        case "crash-service":
+            reply(["id": id, "result": delegate.automationCrashService()])
+        case "choose-history":
+            reply(["id": id, "result": true])
+            delegate.automationChooseHistory(URL(fileURLWithPath: message["path"] as? String ?? "", isDirectory: true))
+        case "choose-gemini":
+            reply(["id": id, "result": true])
+            delegate.automationChooseGemini(message["path"] as? String ?? "")
+        case "float":
+            // Keeps the window drawn, whatever else is open on this Mac.
+            window.window.level = .floating
+            window.show()
+            reply(["id": id, "result": true])
+        case "full-screen":
+            window.window.toggleFullScreen(nil)
+            reply(["id": id, "result": true])
         default:
             reply(["id": id, "error": "unknown command"])
         }

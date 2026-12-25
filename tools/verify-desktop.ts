@@ -22,6 +22,7 @@ import { EventStore } from "../packages/kernel/src/index.ts";
 import { verifyDatabase } from "../packages/service/src/state.ts";
 import { addRun } from "../packages/service/test/state-fixture.ts";
 import { launch, page, productRoot, sandbox, standIns, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
+import { installApp, runningFrom } from "./install-app.ts";
 
 export type Check = { name: string; run: () => Promise<void> };
 const checks: Check[] = [];
@@ -585,7 +586,8 @@ check("M5 logging out stops the review without asking", async () => {
   try {
     const { helpers } = await startReview(app, box, "Shutting down");
     await app.send("system", { notice: "power-off" });
-    await app.send("quit");
+    // As macOS asks: an event that gives its reason.
+    await app.send("quit", { event: "log-out" });
     const code = await Promise.race([app.exited, pause(25_000).then(() => "still running")]);
     assert.equal(code, 0);
     await until(() => !helpers.some(alive), "the stand-ins to end", 5_000);
@@ -653,6 +655,310 @@ check("M5 app and service both killed: the next launch clears what was left", as
     await assertQuiet(app, box, "Power cut", helpers, sent);
   } finally {
     await app.quit();
+    box.remove();
+  }
+});
+
+check("M6 a log-out that was called off leaves the quit question in place", async () => {
+  const box = sandbox();
+  const app = launch(box, slow);
+  try {
+    const { helpers } = await startReview(app, box, "Still here");
+    // Another app refused, so the session goes on. Nothing says so.
+    await app.send("system", { notice: "power-off" });
+    await app.send("quit");
+    await until(async () => (await sheetText(app)).includes("A review is still running"), "the question", 5_000);
+    // An event with no reason, moments after the notice, is still the log-out.
+    // It does not wait for an answer to the question that is open.
+    await app.send("system", { notice: "power-off" });
+    await app.send("quit", { event: "plain" });
+    assert.equal(await Promise.race([app.exited, pause(25_000).then(() => "still running")]), 0);
+    await until(() => !helpers.some(alive), "the stand-ins to end", 5_000);
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+const logs = (box: Sandbox) => readdirSync(join(box.support, "logs")).sort();
+
+check("M6 writing to a service that has just died is survived, and the log of it is kept", async () => {
+  const box = sandbox();
+  let app = launch(box);
+  try {
+    await app.waitFor(page.ready, "the composer");
+    const first = (await app.state()).servicePID;
+    assert.equal(await app.send("crash-service"), true);
+    await until(async () => (await sheetText(app)).includes("stopped and was restarted"), "the notice");
+    await app.send("press", { button: "OK" });
+    await app.waitFor(page.ready, "the composer again");
+    assert.notEqual((await app.state()).servicePID, first);
+    // The restarted service has a log of its own beside it.
+    const kept = join(box.support, "logs/service.1.log");
+    const evidence = /The service ended unexpectedly \(signal 9\)\. Quorum build [0-9a-f]{10}/;
+    assert.match(readFileSync(kept, "utf8"), evidence);
+    assert.equal(lstatSync(kept).mode & 0o777, 0o600);
+    await app.quit();
+
+    // Ordinary launches write nothing, so they do not push it out.
+    for (let i = 0; i < 2; i++) {
+      app = launch(box);
+      await app.waitFor(page.ready, "the composer");
+      assert.equal(await app.quit(), 0);
+    }
+    assert.match(readFileSync(kept, "utf8"), evidence);
+    assert.deepEqual(logs(box), ["service.1.log", "service.log"]);
+
+    // Logs with something in them are kept up to a number and a size.
+    const folder = join(box.support, "logs");
+    for (let i = 2; i <= 5; i++) writeFileSync(join(folder, `service.${i}.log`), "older " + i);
+    writeFileSync(join(folder, "service.log"), "start\n" + "x".repeat(6 * 1024 * 1024) + "\nthe end\n");
+    app = launch(box);
+    await app.waitFor(page.ready, "the composer");
+    await app.quit();
+    assert.deepEqual(logs(box), [1, 2, 3, 4, 5].map((i) => `service.${i}.log`).concat("service.log"));
+    assert.equal(lstatSync(kept).size, 1024 * 1024);
+    assert.ok(readFileSync(kept, "utf8").endsWith("the end\n"));
+    assert.match(readFileSync(join(folder, "service.2.log"), "utf8"), evidence);
+    assert.equal(readFileSync(join(folder, "service.5.log"), "utf8"), "older 4");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M6 a chosen history or Gemini program is used at once, or offered after the review", async () => {
+  const box = sandbox();
+  const other = duetFixture();
+  const app = launch(box, { QUORUM_STATE_DIR: undefined, QUORUM_SIMULATE_DELAY_MS: "300" });
+  const settings = () => JSON.parse(readFileSync(join(box.support, "settings.json"), "utf8"));
+  const choose = async (path: string) => {
+    await app.send("choose-history", { path });
+    await dialog(app, "Use this history?");
+    await app.send("press", { button: "Use This Folder" });
+  };
+  try {
+    await app.waitFor(page.ready, "the composer");
+    const first = (await app.state()).servicePID;
+    await choose(other.folder);
+    await dialog(app, "Quorum now uses the history you chose");
+    await app.send("press", { button: "OK" });
+    await app.waitFor(showsSavedReview, "the chosen history");
+    const second = (await app.state()).servicePID;
+    assert.ok(!alive(first) && second !== first, "the service was not replaced");
+
+    // During a review the choice is saved, nothing is interrupted, and the
+    // person decides afterwards.
+    await app.eval(`window.dispatchEvent(new CustomEvent('quorum-command', {detail: 'new'})); return true`);
+    await app.waitFor(`return Boolean(document.querySelector('.composer-dialog[open] [name="goal"]'))`, "a new brief");
+    await app.eval(`const box = document.querySelector('.composer-dialog[open] [name="goal"]');
+      box.value = 'Not to be interrupted'; box.dispatchEvent(new Event('input', {bubbles:true})); box.form.requestSubmit(); return true`);
+    await until(async () => (await app.state()).active === 1, "the review to be counted");
+    await app.send("choose-gemini", { path: "/bin/echo" });
+    await dialog(app, "Saved for when the review has finished");
+    assert.equal(settings().antigravityPath, "/bin/echo");
+    await app.send("press", { button: "OK" });
+    await dialog(app, "The review has finished. Switch now?");
+    assert.equal((await app.state()).servicePID, second, "the review was interrupted");
+    const run = await finished(app, "Not to be interrupted");
+    assert.equal(run.state, "completed_consensus");
+    await app.send("press", { button: "Switch Now" });
+    await until(async () => ![0, second].includes((await app.state()).servicePID), "the new service");
+    await app.waitFor(showsSavedReview, "the same history");
+
+    // A folder that will not open leaves a way back.
+    const unknown = join(box.root, "unknown");
+    mkdirSync(unknown);
+    const db = new DatabaseSync(join(unknown, "collab.sqlite"));
+    db.exec("CREATE TABLE something_else (id)");
+    db.close();
+    await choose(unknown);
+    const blocked = await dialog(app, "Quorum could not open your history");
+    assert.deepEqual(blocked.buttons.sort(), ["Quit", "Retry", "Use Empty History", "Use Previous History"]);
+    await app.send("press", { button: "Use Previous History" });
+    await app.waitFor(showsSavedReview, "the previous history");
+    assert.equal(settings().historyPath, other.folder);
+    assert.equal(settings().antigravityPath, "/bin/echo", "an unrelated choice was undone");
+  } finally {
+    await app.quit();
+    other.remove();
+    box.remove();
+  }
+});
+
+check("M6 someone away from the window hears once that a review needs them, finished or stopped", async () => {
+  const box = sandbox();
+  const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "300" });
+  const news = async () => (await app.state()).notices.filter((notice) => notice.headline);
+  const start = async (goal: string) => {
+    await app.eval(`window.dispatchEvent(new CustomEvent('quorum-command', {detail: 'new'})); return true`);
+    await app.waitFor(`return Boolean(document.querySelector('.composer-dialog[open] [name="goal"], .composer [name="goal"]'))`, "a brief");
+    await app.eval(`const box = document.querySelector('.composer-dialog[open] [name="goal"]') ?? document.querySelector('[name="goal"]');
+      box.value = ${JSON.stringify(goal)}; box.dispatchEvent(new Event('input', {bubbles:true})); return true`);
+    await app.waitFor(`const box = document.querySelector('.composer-dialog[open] [name="goal"]') ?? document.querySelector('[name="goal"]');
+      return !box.form.querySelector('[type="submit"]').disabled`, "Start");
+    await app.eval(`const box = document.querySelector('.composer-dialog[open] [name="goal"]') ?? document.querySelector('[name="goal"]');
+      box.form.requestSubmit(); return true`);
+    await until(async () => (await app.state()).active === 1, "the review to be counted");
+  };
+  const idOf = async (goal: string) => (await app.eval<any[]>(page.runs)).find((run) => run.goal.goal === goal).runId;
+  try {
+    await app.waitFor(page.ready, "the composer");
+    // Permission is not asked for at launch, only once there is something to say.
+    assert.deepEqual((await app.state()).notices.filter((notice) => notice.asked), []);
+    const expected = [
+      ["Plan the garden", "Review finished"],
+      ["Ask me first: which tone", "Review needs your input"],
+      ["Fail this: on purpose", "Review stopped"]
+    ] as const;
+    for (const [goal, headline] of expected) {
+      await start(goal);
+      await app.send("close-window");
+      const before = (await news()).length;
+      await until(async () => (await news()).length > before, headline);
+      await pause(500);
+      const heard = await news();
+      assert.equal(heard.length, before + 1, "said more than once");
+      assert.deepEqual(heard.at(-1), { headline, title: goal, runId: await idOf(goal) });
+      await app.send("reopen");
+    }
+    assert.equal((await app.state()).notices.filter((notice) => notice.asked).length, 1);
+
+    // Clicking a notice opens the window and tells the page which review.
+    await app.eval(`window.addEventListener('quorum-open-run', (event) => { window.askedFor = event.detail.runId }); return true`);
+    await app.send("close-window");
+    const wanted = await idOf("Plan the garden");
+    await app.send("notice", { runId: wanted });
+    await app.waitFor(`return window.askedFor === ${JSON.stringify(wanted)}`, "the page to be told");
+    assert.equal((await app.state()).windowVisible, true);
+
+    // Nothing is announced to someone already looking.
+    if ((await app.state()).windowInFront) {
+      const before = (await news()).length;
+      await start("Watched");
+      await finished(app, "Watched");
+      await pause(500);
+      if ((await app.state()).windowInFront) assert.equal((await news()).length, before);
+    }
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M6 the page comes back when WebKit ends its process, and asks before trying for ever", async () => {
+  const box = sandbox();
+  const app = launch(box);
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(page.typeGoal("Saved before"));
+    await app.eval(page.submit);
+    await finished(app, "Saved before");
+    for (let i = 0; i < 3; i++) {
+      const { page: pid } = (await app.state()).processes;
+      assert.ok(pid > 1, "WebKit did not say which process shows the page");
+      process.kill(pid, "SIGKILL");
+      await until(async () => ![0, pid].includes((await app.state()).processes.page), "another process");
+      await app.waitFor(`return document.body.innerText.includes('Saved before')`, "the history");
+    }
+    process.kill((await app.state()).processes.page, "SIGKILL");
+    await until(async () => (await sheetText(app)).includes("This window stopped working"), "the question");
+    await app.send("press", { button: "Reload" });
+    await app.waitFor(`return document.body.innerText.includes('Saved before')`, "the history");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M6 menus offer only what can be done, and the usual Mac commands", async () => {
+  const box = sandbox();
+  const app = launch(box);
+  const enabled = async (item: string) => {
+    const found = await app.send<{ enabled: boolean } | null>("menu", { item, look: true });
+    assert.ok(found, item + " is missing");
+    return found.enabled;
+  };
+  try {
+    await app.waitFor(page.ready, "the composer");
+    assert.equal(await enabled("File/Export Markdown"), false, "nothing is open to export");
+    for (const item of ["File/New Collaboration", "Edit/Search History", "Help/How Quorum Works"]) assert.equal(await enabled(item), true, item);
+    for (const item of ["Quorum/Services", "Window/Bring All to Front", "Edit/Paste and Match Style"]) await enabled(item);
+    await app.eval(page.typeGoal("Something to export"));
+    await app.eval(page.submit);
+    await finished(app, "Something to export");
+    await until(() => enabled("File/Export Markdown"), "Export to become available", 5_000);
+    // The page can say what is open, and is then believed over its address.
+    await app.eval(`return await webkit.messageHandlers.quorum.postMessage({ type: 'selection', runId: null })`);
+    assert.equal(await enabled("File/Export Markdown"), false);
+    await app.eval(`return await webkit.messageHandlers.quorum.postMessage({ type: 'selection', runId: 'run_1' })`);
+    assert.equal(await enabled("File/Export Markdown"), true);
+    assert.equal(await enabled("Quorum/Choose History Folder…"), true);
+    await app.send("signin", { provider: "claude" });
+    await dialog(app, "Sign in to Claude?");
+    assert.equal(await enabled("Quorum/Choose History Folder…"), false, "a second dialog would wait unseen");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M6 installing replaces a closed app and refuses a running one", async () => {
+  const box = sandbox();
+  const target = join(box.root, "Applications", "Quorum.app");
+  const commit = (app: string) =>
+    execFileSync("/usr/bin/plutil", ["-extract", "QuorumCommit", "raw", join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
+  let app: Driven | undefined;
+  try {
+    assert.match(commit(testApp), /^[0-9a-f]{10}(\+changes)?$/);
+    installApp(testApp, target);
+    app = launch(box, {}, target);
+    await app.waitFor(page.ready, "the composer");
+    const { servicePID } = await app.state();
+    const before = lstatSync(target).ino;
+    assert.throws(() => installApp(testApp, target), /is running \(process .*\)\. Quit Quorum, then install again/);
+    assert.equal(lstatSync(target).ino, before);
+    assert.ok(alive(servicePID));
+    // Even the service on its own, which is still using the files.
+    assert.deepEqual(runningFrom(target).includes(servicePID), true);
+    await app.quit();
+    await until(() => !runningFrom(target).length, "every process to end", 5_000);
+    installApp(testApp, target);
+    assert.notEqual(lstatSync(target).ino, before);
+    assert.deepEqual(readdirSync(join(box.root, "Applications")), ["Quorum.app"]);
+    // A copy that does not verify never reaches the target.
+    const broken = join(box.root, "broken.app");
+    cpSync(testApp, broken, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    writeFileSync(join(broken, "Contents/Resources/app/package.json"), "changed");
+    const kept = lstatSync(target).ino;
+    assert.throws(() => installApp(broken, target));
+    assert.equal(lstatSync(target).ino, kept);
+    assert.deepEqual(readdirSync(join(box.root, "Applications")), ["Quorum.app"]);
+  } finally {
+    app?.process.kill("SIGKILL");
+    box.remove();
+  }
+});
+
+check("M6 the test copy ends with the test that drives it", async () => {
+  const box = sandbox();
+  const app = launch(box, slow);
+  try {
+    const { helpers } = await startReview(app, box, "Abandoned");
+    const { servicePID } = await app.state();
+    // Nobody reads its answers any more, then nobody is there at all.
+    app.process.stdout!.destroy();
+    app.process.stdin!.write(JSON.stringify({ id: 0, cmd: "state" }) + "\n");
+    await pause(500);
+    app.process.stdin!.end();
+    const ended = await Promise.race([
+      new Promise((done) => app.process.once("exit", (code, signal) => done([code, signal]))),
+      pause(25_000).then(() => "still running")
+    ]);
+    assert.deepEqual(ended, [0, null]);
+    await until(() => !alive(servicePID) && !helpers.some(alive), "the service and stand-ins to end", 5_000);
+  } finally {
+    app.process.kill("SIGKILL");
     box.remove();
   }
 });

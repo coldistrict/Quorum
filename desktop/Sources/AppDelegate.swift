@@ -1,6 +1,6 @@
 import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let locations = Locations.current()
     private var main: MainWindow!
     private var service: Service?
@@ -8,12 +8,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var active = 0
     private var activity: NSObjectProtocol?
     private var stopping = false
-    /// Set when the Mac is logging out or shutting down: nothing to ask then.
-    private var sessionEnding = false
+    /// Set while the service stops so that it can start again with a new choice.
+    private var reopening = false
+    /// When macOS last said the session is about to end. It may not: any app can
+    /// refuse, and nothing says so.
+    private var powerOffAt: Date?
     private var stopConfirmed = false
     private var lastRestart: Date?
-    /// Said once the restarted service has its window back.
-    private var restarted = false
+    /// Said once the service has its window back.
+    private var sayWhenReady: (title: String, detail: String)?
+    /// A saved choice that waits for the running review.
+    private var waitingChoice: String?
+    private let notices = Notices()
+    private var askedForNotices = false
     private var renewals: [Int: (String?) -> Void] = [:]
     private var renewalID = 0
     private let signIn = SignIn()
@@ -33,6 +40,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setZoom(Settings.load(locations.support).zoom ?? 1)
         main.renewSession = { [weak self] done in self?.renew(done) }
         main.startSignIn = { [weak self] id in self?.beginSignIn(id) }
+        main.pageLost = { [weak self] in self?.offerReload() }
+        main.becameKey = { [weak self] in self?.notices.clear() }
+        notices.opened = { [weak self] run in
+            self?.main.show()
+            if let run { self?.main.open(run: run) }
+        }
+        notices.listen()
         NSApp.mainMenu = makeMenu()
         main.showStatus("Opening Quorum…", "Your history will appear in a moment.")
         main.show()
@@ -62,13 +76,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func offerRecovery(_ title: String, _ detail: String, allowEmpty: Bool) {
         main.showStatus(title, detail)
         main.show()
-        guard main.window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        var choices = ["Retry", "Use Empty History", "Quit"]
-        if !allowEmpty { choices.remove(at: 1) }
+        var choices = ["Retry", "Quit"]
+        if allowEmpty { choices.insert("Use Empty History", at: 1) }
+        if history.before != nil { choices.insert("Use Previous History", at: 1) }
         choices.forEach { alert.addButton(withTitle: $0) }
+        // Behind any dialog already there. Without this one there is no way on.
         alert.beginSheetModal(for: main.window) { [weak self] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             guard choices.indices.contains(index) else { return }
@@ -77,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             case let choice:
                 self?.history.emptyForNow = choice == "Use Empty History"
+                if choice == "Use Previous History" { self?.history.goBack() }
                 after(0.3) { self?.openHistory() }
             }
         }
@@ -96,19 +112,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let service = Service()
         self.service = service
         service.onMessage = { [weak self] in self?.receive($0) }
-        service.onExit = { [weak self, weak service] status in
+        service.onExit = { [weak self, weak service] in
             guard let self, let service, self.service === service else { return }
-            self.serviceExited(status)
+            self.serviceExited()
         }
-        do {
-            try FileManager.default.createDirectory(
-                at: locations.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try service.start(resources: Bundle.main.resourceURL!, locations: locations)
-        } catch {
+        service.onFailure = { [weak self, weak service] error in
+            guard let self, let service, self.service === service else { return }
             self.service = nil
-            let message = (error as? ServiceError)?.message ?? error.localizedDescription
-            main.showStatus("Quorum could not start", message)
-            return
+            self.main.showStatus("Quorum could not start", error.message)
+            self.main.show()
         }
         var config: [String: Any] = [
             "type": "start", "stateDir": folder.path, "supportDir": locations.support.path,
@@ -125,7 +137,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             config["sessionLifetimeMs"] = lifetime
         }
         #endif
-        service.send(config)
+        service.start(resources: Bundle.main.resourceURL!, locations: locations, first: config)
+    }
+
+    /// Starts the service again so that a saved choice takes effect.
+    private func reopen(_ title: String) {
+        main.showStatus(title, "Your history will appear in a moment.")
+        guard let service, !service.exited else { return openHistory() }
+        reopening = true
+        service.stop()
+    }
+
+    /// Uses a choice at once, unless that would interrupt a review.
+    private func apply(_ title: String, _ detail: String, _ progress: String) {
+        if active == 0 {
+            sayWhenReady = (title, detail)
+            reopen(progress)
+        } else {
+            waitingChoice = progress
+            tell("Saved for when the review has finished",
+                 "A review is running, so nothing changes yet. Quorum offers to switch once it has finished, "
+                 + "and switches by itself the next time it opens.")
+        }
+    }
+
+    /// The review a saved choice was waiting for is over.
+    private func offerWaitingChoice() {
+        after(1) { [weak self] in
+            guard let self, self.active == 0, !self.stopping, let progress = self.waitingChoice else { return }
+            self.waitingChoice = nil
+            self.main.onceShown { [weak self] in
+                guard let self else { return }
+                let alert = NSAlert()
+                alert.messageText = "The review has finished. Switch now?"
+                alert.informativeText =
+                    "Your saved choice needs Quorum's service to start again. Nothing is lost. "
+                    + "Otherwise it is used the next time Quorum opens."
+                alert.addButton(withTitle: "Switch Now")
+                alert.addButton(withTitle: "Later")
+                alert.beginSheetModal(for: self.main.window) { [weak self] response in
+                    guard let self, response == .alertFirstButtonReturn else { return }
+                    // Another review may have started while the question waited.
+                    if self.active > 0 { self.waitingChoice = progress } else { after(0.3) { self.reopen(progress) } }
+                }
+            }
+        }
+    }
+
+    private func tell(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.beginSheetModal(for: main.window)
     }
 
     private func receive(_ message: [String: Any]) {
@@ -137,10 +200,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let text = message["url"] as? String, let url = URL(string: text),
                   url.host == "127.0.0.1", let capability = message["capability"] as? String else { return }
             serviceURL = url
+            history.opened()
             main.load(url: url, capability: capability)
-            if restarted {
-                restarted = false
-                after(0.5) { [weak self] in self?.reportRestart() }
+            if let (title, detail) = sayWhenReady {
+                sayWhenReady = nil
+                after(0.5) { [weak self] in
+                    self?.main.onceShown { self?.tell(title, detail) }
+                }
             }
         case "capability":
             if let id = message["id"] as? Int {
@@ -148,11 +214,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case "activity":
             setActive(message["active"] as? Int ?? 0)
+        case "notice":
+            guard let kind = (message["kind"] as? String).flatMap(Notices.Kind.init),
+                  let title = message["title"] as? String, !main.isInFront else { return }
+            notices.post(kind, title, run: message["runId"] as? String)
         case "pick-folder":
             if let id = message["id"] as? Int { pickFolder(id) }
         case "blocked":
             // The service ends itself. Its exit is expected from here on.
             service = nil
+            sayWhenReady = nil
             offerRecovery("Quorum could not open your history",
                           message["reason"] as? String ?? "The service did not start.",
                           allowEmpty: openingFolder?.path != history.emptyStorage.path)
@@ -200,6 +271,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setActive(_ count: Int) {
+        // The first review is when being told later starts to matter.
+        if count > 0 && !askedForNotices {
+            askedForNotices = true
+            notices.ask()
+        }
+        if count == 0 && active > 0 && waitingChoice != nil { offerWaitingChoice() }
         active = count
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
         if count > 0 && activity == nil {
@@ -211,7 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func serviceExited(_ status: Int32) {
+    private func serviceExited() {
+        let interrupted = active > 0
         service = nil
         setActive(0)
         renewals.values.forEach { $0(nil) }
@@ -220,10 +298,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
             return
         }
+        if reopening {
+            reopening = false
+            serviceURL = nil
+            return openHistory()
+        }
+        if interrupted && !main.isInFront {
+            notices.post(.stopped, "Quorum’s service stopped. Open Quorum to continue.", run: nil)
+        }
         // One restart on its own; a second failure soon after waits for the person.
         if serviceURL != nil, let folder = openingFolder, lastRestart.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
             lastRestart = Date()
-            restarted = true
+            sayWhenReady = ("Quorum's service stopped and was restarted",
+                            "Saved work is kept and nothing was sent again. "
+                            + "A review that was running waits for you to resume it.")
             serviceURL = nil
             main.showStatus("Restarting Quorum's service…", "Saved work is kept. Nothing is sent again on its own.")
             // The new service first ends any provider process the old one left.
@@ -235,36 +323,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       "Saved work is kept, and nothing will be sent again on its own.", allowEmpty: false)
     }
 
-    private func reportRestart() {
-        guard main.window.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = "Quorum's service stopped and was restarted"
-        alert.informativeText =
-            "Saved work is kept and nothing was sent again. A review that was running waits for you to resume it."
-        alert.beginSheetModal(for: main.window)
+    /// The service is fine but its page would not stay open.
+    private func offerReload() {
+        guard service != nil, !stopping, !reopening else { return }
+        main.showStatus("This window stopped working", "Reviews are not affected and continue in the background.")
+        main.onceShown { [weak self] in
+            guard let self else { return }
+            let alert = NSAlert()
+            alert.messageText = "This window stopped working"
+            alert.informativeText = "Reviews are not affected and continue in the background."
+            alert.addButton(withTitle: "Reload")
+            alert.beginSheetModal(for: self.main.window) { [weak self] _ in self?.reloadPage() }
+        }
+    }
+
+    private func reloadPage() {
+        guard let url = serviceURL else { return }
+        renew { [weak self] capability in
+            guard let self, self.serviceURL == url else { return }
+            if let capability { self.main.load(url: url, capability: capability) } else { self.offerReload() }
+        }
     }
 
     // MARK: Application
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if active > 0 && !stopConfirmed && !sessionEnding && !systemIsQuitting() {
+        if active > 0 && !stopConfirmed && !stopping && !systemIsQuitting() {
             askBeforeStopping()
             return .terminateCancel
         }
         signIn.cancel()
         guard let service, !service.exited else { return .terminateNow }
+        // Providers can take a while to stop, so say what the wait is for.
+        if active > 0 { main.showStatus("Stopping the review…", "Saved stages are kept. Quorum closes in a moment.") }
         stopping = true
-        service.send(["type": "stop"])
-        after(25) { [weak service] in service?.kill() }
+        service.stop()
         return .terminateLater
     }
 
-    /// Logout, restart and shutdown say why in the quit event.
+    /// Whether this quit comes from logging out, restarting or shutting down.
+    /// Only macOS's own quit event can say so. Choosing Quit sends none.
     private func systemIsQuitting() -> Bool {
-        let reason = NSAppleEventManager.shared().currentAppleEvent?
-            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue
-        return [kAELogOut, kAEReallyLogOut, kAERestart, kAEShowRestartDialog, kAEShutDown, kAEShowShutdownDialog]
-            .contains { reason == OSType($0) }
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == AEEventID(kAEQuitApplication) else { return false }
+        // Documented as a parameter, and sent as an attribute.
+        let keyword = AEKeyword(kAEQuitReason)
+        if let reason = event.attributeDescriptor(forKeyword: keyword) ?? event.paramDescriptor(forKeyword: keyword) {
+            return [kAELogOut, kAEReallyLogOut, kAERestart, kAEShowRestartDialog, kAEShutDown, kAEShowShutdownDialog]
+                .contains { reason.typeCodeValue == OSType($0) }
+        }
+        // No reason given, moments after the session was said to be ending.
+        return powerOffAt.map { $0.timeIntervalSinceNow > -30 } ?? false
     }
 
     private func askBeforeStopping() {
@@ -283,13 +392,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.stopConfirmed = true
                 after(0.1) { NSApp.terminate(nil) }
             } else {
-                self.main.window.orderOut(nil)
+                self.main.hide()
             }
         }
     }
 
     @objc private func willPowerOff() {
-        sessionEnding = true
+        powerOffAt = Date()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -310,10 +419,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         [
             "windowVisible": main.window.isVisible,
             "badge": NSApp.dockTile.badgeLabel ?? "",
+            "windowInFront": main.isInFront,
             "servicePID": service.map { Int($0.processIdentifier) } ?? 0,
             "url": serviceURL?.absoluteString ?? "",
             "active": active,
+            "notices": notices.recorded,
         ]
+    }
+    func automationOpenNotice(_ run: String?) { notices.opened?(run) }
+    func automationCrashService() -> Bool { service?.crashWhileWriting() ?? false }
+    func automationChooseGemini(_ path: String) { useGeminiRuntime(path) }
+    func automationChooseHistory(_ folder: URL) {
+        history.confirm(folder, in: main.window) { [weak self] in self?.useChosenHistory() }
+    }
+    /// The test that was driving this copy has gone, so nobody can answer.
+    func automationAbandoned() {
+        stopConfirmed = true
+        NSApp.terminate(nil)
     }
     func automationSignIn(_ id: String) { beginSignIn(id) }
     func automationReopen() { _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) }
@@ -366,7 +488,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func chooseHistory() {
         main.show()
-        history.pick(in: main.window)
+        history.pick(in: main.window) { [weak self] in self?.useChosenHistory() }
+    }
+
+    private func useChosenHistory() {
+        apply("Quorum now uses the history you chose",
+              "The earlier one is unchanged. You can return to it the same way.", "Switching history…")
     }
 
     @objc private func chooseGeminiRuntime() {
@@ -379,19 +506,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.message = "Choose your installed Antigravity 1.6.4 program (agy). Quorum checks it before use."
         main.show()
         panel.beginSheetModal(for: main.window) { [weak self] response in
-            guard let self, response == .OK, let path = panel.url?.path else { return }
-            var settings = Settings.load(self.locations.support)
-            settings.antigravityPath = path
-            let alert = NSAlert()
-            do {
-                try settings.save(self.locations.support)
-                alert.messageText = "Gemini runtime saved"
-                alert.informativeText = "Quit and reopen Quorum to use it."
-            } catch {
-                alert.messageText = "The choice could not be saved"
-                alert.informativeText = error.localizedDescription
-            }
-            alert.beginSheetModal(for: self.main.window)
+            guard response == .OK, let path = panel.url?.path else { return }
+            after(0.3) { self?.useGeminiRuntime(path) }
+        }
+    }
+
+    private func useGeminiRuntime(_ path: String) {
+        var settings = Settings.load(locations.support)
+        settings.antigravityPath = path
+        do {
+            try settings.save(locations.support)
+            apply("Quorum now uses the Gemini program you chose",
+                  "Its version and signature are checked before each Council review.", "Switching the Gemini program…")
+        } catch {
+            tell("The choice could not be saved", error.localizedDescription)
+        }
+    }
+
+    @objc private func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(options: [.version: buildCommit])
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(exportCurrent):
+            return main.showsReview
+        case #selector(newBrief), #selector(search), #selector(showGuide):
+            return main.showsPage
+        case #selector(chooseHistory), #selector(chooseGeminiRuntime), #selector(signInFromMenu(_:)):
+            // Each begins with a dialog of its own, on this window.
+            return main.window.attachedSheet == nil && !stopping && !reopening
+        default:
+            return true
         }
     }
 
@@ -418,14 +564,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             entry.representedObject = id
             return entry
         }
+        let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        services.submenu = NSMenu(title: "Services")
+        NSApp.servicesMenu = services.submenu
         submenu("Quorum", [
-            item("About Quorum", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("About Quorum", #selector(showAbout), "", self),
             .separator(),
             signInItem("Codex", "codex"),
             signInItem("Claude", "claude"),
             signInItem("Gemini", "gemini"),
             item("Choose Gemini Runtime…", #selector(chooseGeminiRuntime), "", self),
             item("Choose History Folder…", #selector(chooseHistory), "", self),
+            .separator(),
+            services,
             .separator(),
             item("Hide Quorum", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", nil, [.command, .option]),
@@ -446,6 +597,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Cut", #selector(NSText.cut(_:)), "x"),
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", nil, [.command, .option, .shift]),
+            item("Delete", #selector(NSText.delete(_:))),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
             item("Search History", #selector(search), "f", self),
@@ -462,11 +615,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", nil, [.command, .control]),
         ])
-        submenu("Window", [
+        // AppKit adds the open windows, and its own tiling commands, to this one.
+        NSApp.windowsMenu = submenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
             .separator(),
             item("Show Quorum", #selector(showWindow), "1", self),
+            .separator(),
+            item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
         ])
         NSApp.helpMenu = submenu("Help", [
             item("How Quorum Works", #selector(showGuide), "?", self),
