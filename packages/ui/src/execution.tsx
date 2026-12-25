@@ -1,8 +1,10 @@
 import type { AgentActivityEntry, AgentModelIdentity, ProviderRole, RunProjection } from "@collab/contracts";
+import { useEffect, useState } from "preact/hooks";
 import { BillingChip } from "./billing.tsx";
+import { readWithSession } from "./session.ts";
 import { Icon, PROVIDER_NAME, ProviderMark, formatClock, humanize } from "./ui.tsx";
 
-export interface AdvisorView {
+interface AdvisorView {
   enabled: boolean;
   config?: {
     provider: ProviderRole;
@@ -140,13 +142,13 @@ function AdvisorLane({
   run,
   advisorView,
   reactiveWakesUsed,
-  csrf,
+  ready,
   onAsk,
 }: {
   run: RunProjection;
   advisorView: AdvisorView | null;
   reactiveWakesUsed: number;
-  csrf: string;
+  ready: boolean;
   onAsk: () => void;
 }) {
   const lastObservation = (advisorView?.ledger ?? []).filter((row) => row.kind === "observation").at(-1);
@@ -190,7 +192,7 @@ function AdvisorLane({
           ? `${advisorView.accounting.combinedCoordinationRatio.toFixed(4)}×`
           : "n/a"}
       </p>
-      <button type="button" class="btn" onClick={onAsk} disabled={!csrf || Boolean(run.completedAt)}>
+      <button type="button" class="btn" onClick={onAsk} disabled={!ready || Boolean(run.completedAt)}>
         {Icon.message({ size: 15 })}
         <span>Ask the adviser</span>
       </button>
@@ -252,25 +254,92 @@ function AdvisorLane({
   );
 }
 
+/** Messages about a working provider, which only this view shows. */
+export type LiveMessage = { activity: AgentActivityEntry } | { identity: AgentModelIdentity };
+
 export function ExecutionView({
   run,
-  activity,
-  identity,
-  advisorEnabled,
-  advisorView,
-  reactiveWakesUsed,
-  csrf,
+  ready,
+  listen,
   onAsk,
 }: {
   run: RunProjection;
-  activity: AgentActivityEntry[];
-  identity: Record<string, AgentModelIdentity>;
-  advisorEnabled: boolean;
-  advisorView: AdvisorView | null;
-  reactiveWakesUsed: number;
-  csrf: string;
+  ready: boolean;
+  listen: (listener: (message: LiveMessage) => void) => () => void;
   onAsk: () => void;
 }) {
+  const [activity, setActivity] = useState<AgentActivityEntry[]>([]);
+  const [identity, setIdentity] = useState<Record<string, AgentModelIdentity>>({});
+  const [advisorView, setAdvisorView] = useState<AdvisorView | null>(null);
+  const identify = (item: AgentModelIdentity) =>
+    setIdentity((current) => ({ ...current, [`${item.runId}:${item.role}`]: item }));
+  useEffect(() => listen((message) => {
+    if ("identity" in message) return identify(message.identity);
+    const entry = message.activity;
+    setActivity((current) =>
+      current.some((existing) => existing.seq === entry.seq) ? current : [...current.slice(-799), entry]);
+  }), []);
+
+  // Fill in what happened before this view opened; the entries dedupe by seq.
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    readWithSession(`/api/runs/${encodeURIComponent(run.runId)}/activity`)
+      .then(async (response) => (response.ok ? response.json() : {}))
+      .then((body: { entries?: AgentActivityEntry[]; identity?: Partial<Record<ProviderRole, AgentModelIdentity>> }) => {
+        if (cancelled) return;
+        const entries = body.entries ?? [];
+        if (entries.length) {
+          setActivity((current) => {
+            const seen = new Set(current.map((entry) => entry.seq));
+            const merged = [...current, ...entries.filter((entry) => !seen.has(entry.seq))];
+            merged.sort((left, right) => left.seq - right.seq);
+            return merged.slice(-800);
+          });
+        }
+        for (const item of Object.values(body.identity ?? {})) if (item) identify(item);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [run.runId, ready]);
+
+  // Adviser ledger writes live in the sidecar, so their completion does not
+  // advance the core projection sequence. The service still publishes a fresh
+  // projection object after each wake; depending on that object ensures the
+  // adviser view is refetched for same-sequence terminal outcomes.
+  const advisorEnabled = run.goal?.advisor?.enabled === true;
+  useEffect(() => {
+    if (!advisorEnabled || !ready) {
+      setAdvisorView(null);
+      return;
+    }
+    let cancelled = false;
+    readWithSession(`/api/runs/${encodeURIComponent(run.runId)}/advisor`)
+      .then(async (response) => (response.ok ? response.json() : null))
+      .then((body) => {
+        if (!cancelled && body) setAdvisorView(body);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [run, advisorEnabled, ready]);
+
+  // Consumed reactive wake units, mirroring AdvisorService.consumedWakeUnits:
+  // only wakes that reached a guarded model start, and never the reserved
+  // retrospective. advisorUsage.wakeCount counts every claimed wake (including
+  // the retrospective and wakes that consumed no unit), so rendering it
+  // against the reactive budget overstates consumption.
+  const reactiveWakesUsed = (advisorView?.ledger ?? []).filter((row) => {
+    const payload = row.payload as { modelStarted?: boolean; purpose?: string };
+    return (
+      row.kind === "wake_outcome" &&
+      payload.modelStarted === true &&
+      payload.purpose === "advisor_observation"
+    );
+  }).length;
   const verdictVerification = run.candidate?.manifest.verification ?? [];
   const verdictVerificationPassed = verdictVerification.filter((entry) => entry.outcome === "passed").length;
   const verdictSignedRoles = (["codex", "claude"] as const).filter((role) => run.signoffs?.[role]);
@@ -369,7 +438,7 @@ export function ExecutionView({
           run={run}
           advisorView={advisorView}
           reactiveWakesUsed={reactiveWakesUsed}
-          csrf={csrf}
+          ready={ready}
           onAsk={onAsk}
         />
       ) : null}

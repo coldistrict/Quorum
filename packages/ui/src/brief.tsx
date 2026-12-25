@@ -1,9 +1,8 @@
 import { appName, desktop } from "./desktop.ts";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import {
   ArrowRight,
   CircleHelp,
-  X,
   FolderOpen,
   GitCompare,
   ListChecks,
@@ -15,6 +14,7 @@ import {
 import { DEFAULT_PLANNING_EFFORT, PLANNING_EFFORTS, type RunProjection } from "@collab/contracts";
 import { readWithSession } from "./session.ts";
 import { byProject, projectName } from "./projects.tsx";
+import { Sheet } from "./sheet.tsx";
 import { CLAUDE_MODELS, effortLabel, ProviderMark } from "./ui.tsx";
 
 export function BriefHeader() {
@@ -287,17 +287,17 @@ const SHORTCUTS: Array<[string, string]> = desktop
     ];
 
 export function Guide() {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   // The app's Help menu opens the same guide.
   useEffect(() => {
-    const open = (event: Event) => {
+    const show = (event: Event) => {
       // Leave another open window, such as the composer, where it is.
       if ((event as CustomEvent<string>).detail === "guide" && !document.querySelector("dialog[open]")) {
-        dialog.current?.showModal();
+        setOpen(true);
       }
     };
-    window.addEventListener("quorum-command", open);
-    return () => window.removeEventListener("quorum-command", open);
+    window.addEventListener("quorum-command", show);
+    return () => window.removeEventListener("quorum-command", show);
   }, []);
   return (
     <>
@@ -306,31 +306,13 @@ export function Guide() {
         class="guide-link"
         aria-label={`How ${appName} works`}
         title={`How ${appName} works`}
-        onClick={() => dialog.current?.showModal()}
+        onClick={() => setOpen(true)}
       >
         <CircleHelp size={16} />
         <span>Guide</span>
       </button>
-      <dialog
-        class="composer-dialog guide"
-        ref={dialog}
-        aria-labelledby="guide-title"
-        onClick={(event) => {
-          if (event.target === event.currentTarget) event.currentTarget.close();
-        }}
-      >
-        <div class="dialog-panel">
-          <div class="dialog-head">
-            <h2 id="guide-title">How {appName} works</h2>
-            <button
-              type="button"
-              class="btn btn-icon"
-              aria-label="Close guide"
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
-          </div>
+      <Sheet open={open} onClose={() => setOpen(false)} class="guide" labelledBy="guide-title" closeLabel="Close guide"
+        heading={<h2 id="guide-title">How {appName} works</h2>}>
           <section>
             <h3>
               <FolderOpen size={17} /> Choose a home for your task
@@ -390,8 +372,7 @@ export function Guide() {
               ))}
             </dl>
           </section>
-        </div>
-      </dialog>
+      </Sheet>
     </>
   );
 }

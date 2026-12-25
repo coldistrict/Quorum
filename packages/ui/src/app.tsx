@@ -3,9 +3,9 @@ import { ChevronRight, CornerDownRight, Layers, Radio } from "lucide-preact";
 import { DuetMark, projectName } from "./projects.tsx";
 import { BriefHeader, Guide, HowItWorks } from "./brief.tsx";
 import { ActivityRail } from "./activity.tsx";
-import { bootstrap, readWithSession, waitForStream, withSessionLock } from "./session.ts";
-import { appName, desktop, renewDesktopSession, sessionEnded } from "./desktop.ts";
-import { loadSavedState, type SavedState } from "./drafts.ts";
+import { appName, desktop } from "./desktop.ts";
+import { read, useConnection } from "./connection.ts";
+import { DraftKeeper } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, humanize, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -13,16 +13,28 @@ import type { ActionCard, AgentActivityEntry, AgentModelIdentity, ProviderRole, 
 import { ActionDrawer } from "./actions.tsx";
 import { Composer, ComposerDialog, type ComposerProps } from "./composer.tsx";
 import { describeError } from "./errors.ts";
-import { ExecutionView, type AdvisorView } from "./execution.tsx";
-import { LegacyBrowser, type LegacyTaskDetail, type LegacyTaskSummary } from "./legacy-tasks.tsx";
+import type { LiveMessage } from "./execution.tsx";
+import { lazy, memo, useStable } from "./render.tsx";
 import { RunHeader } from "./run-header.tsx";
 import { mergeRun, pressureNote, type SystemState } from "./runs.ts";
 import { Sidebar } from "./sidebar.tsx";
 import { THEME_KEY, readTheme, type Theme } from "./theme.ts";
 
+// Every update carries a whole review, and typing a brief changes the page
+// too. Each part therefore renders only for its own changes.
+const Navigation = memo(Sidebar);
+const Header = memo(RunHeader);
+const Decisions = memo(ActionDrawer);
+const Activity = memo(ActivityRail);
+const CouncilLog = memo(CouncilActivity);
+const Reading = memo(PlanningView);
+const Brief = memo(Composer);
+// Only older history and demonstrations use these.
+const Execution = lazy(async () => (await import("./execution.tsx")).ExecutionView);
+const LegacyTasks = lazy(async () => (await import("./legacy-tasks.tsx")).LegacyBrowser);
+
 export function App() {
   const legacyDemo = new URLSearchParams(window.location.search).get("adapter") === "fake";
-  const [csrf, setCsrf] = useState("");
   const [runs, setRuns] = useState<RunProjection[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   // fatalError is reserved for a dead session (bootstrap failure): nothing
@@ -40,37 +52,42 @@ export function App() {
   const [workspace, setWorkspace] = useState("");
   const [projectRunId, setProjectRunId] = useState("");
   const [continueId, setContinueId] = useState("");
-  const [connected, setConnected] = useState(false);
   const [workspacePickerError, setWorkspacePickerError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const pickerVersion = useRef(0);
   const [readableRootsText, setReadableRootsText] = useState("");
   const [readableRootsTouched, setReadableRootsTouched] = useState(false);
   const [theme, setTheme] = useState<Theme>(readTheme);
-  const draft = useRef<SavedState>({});
   const [draftLoaded, setDraftLoaded] = useState(false);
-  const saveTimer = useRef<ReturnType<typeof setTimeout>>();
-  const latest = useRef<SavedState>({});
-  const poster = useRef<(state: SavedState) => Promise<unknown>>(async () => {});
-  function saveDraftSoon(): void {
-    if (!desktop || !draftLoaded) return;
-    clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      const state = latest.current;
-      // Choices are kept with an unsent brief; without one the defaults return.
-      void poster.current(state.goal?.trim() ? state : { ...state, fields: {} }).catch(() => {});
-    }, 300);
-  }
-  async function restoreSavedState(): Promise<void> {
-    const saved = await loadSavedState();
-    draft.current = saved;
-    latest.current = { ...saved };
+  const listeners = useRef(new Set<(message: LiveMessage) => void>()).current;
+  const tell = (message: LiveMessage) => listeners.forEach((listener) => listener(message));
+  const { ready, connected, post, reconnect } = useConnection({
+    load: refresh,
+    events: {
+      // Keep history targets steady while background runs stream updates.
+      projection: (run: RunProjection) => setRuns((current) => mergeRun(current, run)),
+      // Sent on every change, so a memory warning goes away when it is over.
+      system: (update: SystemState) => setSystem((current) => ({ ...current, ...update })),
+      activity: (activity: AgentActivityEntry) => tell({ activity }),
+      identity: (identity: AgentModelIdentity) => tell({ identity }),
+    },
+    onFatal: setFatalError,
+    onNotice: setNotice,
+  });
+  const drafts = useRef<DraftKeeper>();
+  drafts.current ??= new DraftKeeper(
+    // A small save outlives the page; browsers refuse that for more than 64 KB.
+    (state) => post("/api/ui-state", state, { keepalive: JSON.stringify(state).length < 20_000 }),
+    () => setNotice("This brief is too long to keep as a draft. Start the collaboration, or save a copy before you quit."),
+  );
+  async function restoreDraft(): Promise<void> {
+    const saved = await drafts.current!.restore();
+    if (!saved) return;
     if (saved.theme === "light" || saved.theme === "dark") setTheme(saved.theme);
-    if (saved.goal) setGoal(saved.goal);
-    if (saved.projectRunId || saved.workspace) {
-      setProjectRunId(saved.projectRunId ?? "");
-      setWorkspace(saved.workspace ?? "");
-    }
+    // Whatever was typed while this loaded is newer.
+    setGoal((typed) => typed || saved.goal || "");
+    setProjectRunId((chosen) => chosen || saved.projectRunId || "");
+    setWorkspace((chosen) => chosen || saved.workspace || "");
     setDraftLoaded(true);
   }
 
@@ -112,11 +129,6 @@ export function App() {
     destination: string;
   } | null>(null);
   const [system, setSystem] = useState<SystemState>({ degraded: false, legacyTasksEnabled: false });
-  const [legacyTasks, setLegacyTasks] = useState<LegacyTaskSummary[]>([]);
-  const [legacyTask, setLegacyTask] = useState<LegacyTaskDetail | null>(null);
-  const [advisorView, setAdvisorView] = useState<AdvisorView | null>(null);
-  const [activity, setActivity] = useState<AgentActivityEntry[]>([]);
-  const [identity, setIdentity] = useState<Record<string, AgentModelIdentity>>({});
   const selected = useMemo(
     () => runs.find((run) => run.runId === selectedRunId) ?? null,
     [runs, selectedRunId],
@@ -153,123 +165,9 @@ export function App() {
     if (!document.querySelector(".composer-dialog[open]")) focusSelectedRun();
   }, [selected?.runId, dialogComposer]);
 
-  // Backfill the transient live feed whenever the selected run changes; SSE
-  // keeps it current afterwards (entries dedupe by seq).
-  useEffect(() => {
-    const runId = selected?.runId;
-    if (!runId || !csrf) return;
-    let cancelled = false;
-    readWithSession(`/api/runs/${encodeURIComponent(runId)}/activity`)
-      .then(async (response) => (response.ok ? response.json() : { entries: [], identity: {} }))
-      .then(
-        (body: {
-          entries: AgentActivityEntry[];
-          identity: Partial<Record<ProviderRole, AgentModelIdentity>>;
-        }) => {
-          if (cancelled) return;
-          const entries = body.entries ?? [];
-          if (entries.length) {
-            setActivity((current) => {
-              const seen = new Set(current.map((entry) => entry.seq));
-              const merged = [...current, ...entries.filter((entry) => !seen.has(entry.seq))];
-              merged.sort((left, right) => left.seq - right.seq);
-              return merged.slice(-800);
-            });
-          }
-          for (const item of Object.values(body.identity ?? {})) {
-            if (!item) continue;
-            setIdentity((current) => ({
-              ...current,
-              [`${item.runId}:${item.role}`]: item,
-            }));
-          }
-        },
-      )
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [selected?.runId, csrf]);
-  const advisorEnabled = selected?.goal?.advisor?.enabled === true;
-  const advisorTriggerCount = selected?.advisor?.triggerCount ?? 0;
-  // Consumed reactive wake units, mirroring AdvisorService.consumedWakeUnits:
-  // only wakes that reached a guarded model start, and never the reserved
-  // retrospective. advisorUsage.wakeCount counts every claimed wake (including
-  // the retrospective and wakes that consumed no unit), so rendering it
-  // against the reactive budget overstates consumption.
-  const reactiveWakesUsed = (advisorView?.ledger ?? []).filter((row) => {
-    const payload = row.payload as { modelStarted?: boolean; purpose?: string };
-    return (
-      row.kind === "wake_outcome" &&
-      payload.modelStarted === true &&
-      payload.purpose === "advisor_observation"
-    );
-  }).length;
-
-  useEffect(() => {
-    if (!selected || !advisorEnabled || !csrf) {
-      setAdvisorView(null);
-      return;
-    }
-    let cancelled = false;
-    readWithSession(`/api/runs/${encodeURIComponent(selected.runId)}/advisor`)
-      .then(async (response) => (response.ok ? response.json() : null))
-      .then((body) => {
-        if (!cancelled && body) setAdvisorView(body);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-    // Adviser ledger writes live in the sidecar, so their completion does not
-    // advance the core projection sequence. The service still publishes a fresh
-    // projection object after each wake; depending on that object ensures the
-    // adviser view is refetched for same-sequence terminal outcomes.
-  }, [selected, advisorEnabled, advisorTriggerCount, csrf]);
-
-  // A second tab can rotate the shared HttpOnly cookie. Only retry when the
-  // service explicitly rejected CSRF before dispatch. A lost reply may mean
-  // an action already ran, so never replay it after a network failure.
-  const restoring = useRef<Promise<string> | null>(null);
-  const reconnect = useRef<() => void>(() => {});
-  const renewal = useRef<Promise<void> | null>(null);
-  const renewedAt = useRef(0);
-  function renewWindow(): Promise<void> {
-    return renewal.current ??= (async () => {
-      // A fresh session that is refused at once is a fault, not expiry.
-      if (Date.now() - renewedAt.current < 5000) throw new Error("The window session could not be renewed.");
-      const token = await withSessionLock(renewDesktopSession);
-      renewedAt.current = Date.now();
-      setCsrf(token);
-      reconnect.current();
-    })().finally(() => { renewal.current = null; });
-  }
-  async function post(path: string, payload: unknown = {}): Promise<Response> {
-    const body = JSON.stringify(payload);
-    const send = (token: string) => fetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-Collab-CSRF": token },
-      body,
-    });
-    const response = await send(csrf);
-    // In the app, replace an expired session but leave the decision to resend
-    // with the person: the caller reports the refusal.
-    if (await sessionEnded(response)) {
-      await renewWindow();
-      return response;
-    }
-    if (response.status !== 403 || (await response.clone().json()).error !== "CSRF_REJECTED") {
-      return response;
-    }
-    restoring.current ??= withSessionLock(() => bootstrap("")).finally(() => { restoring.current = null; });
-    const token = await restoring.current;
-    setCsrf(token);
-    return send(token);
-  }
-
   async function runAction<T>(path: string, failure: string, payload?: unknown): Promise<T | null> {
     if (!selected) return null;
+    setNotice("");
     try {
       const response = await post(`/api/runs/${encodeURIComponent(selected.runId)}/${path}`, payload);
       const body = await response.json();
@@ -286,114 +184,32 @@ export function App() {
   }
 
   async function refresh(): Promise<void> {
-    const [response, systemResponse] = await Promise.all([
-      fetch("/api/runs", { credentials: "same-origin" }),
-      fetch("/api/system", { credentials: "same-origin" }),
+    // A draft that could not be read is tried again on the next connection.
+    if (desktop && !drafts.current!.loaded) await restoreDraft();
+    const [next, state] = await Promise.all([
+      read<RunProjection[]>("/api/runs", "Unable to load collaboration history."),
+      read<SystemState>("/api/system", "Unable to load collaboration history."),
     ]);
-    // Reads are safe to repeat: renewing reconnects, and that reads again.
-    if (await sessionEnded(response) || await sessionEnded(systemResponse)) return renewWindow();
-    if (!response.ok || !systemResponse.ok) throw new Error("Unable to load collaboration history.");
-    const [next, system]: [RunProjection[], SystemState] = await Promise.all([response.json(), systemResponse.json()]);
-    setRuns(current => {
-      const latest = new Map(current.map(run => [run.runId, run]));
-      const incoming = new Set(next.map(run => run.runId));
-      return [...current.filter(run => !incoming.has(run.runId)), ...next.map(run => {
+    setRuns((current) => {
+      const latest = new Map(current.map((run) => [run.runId, run]));
+      const incoming = new Set(next.map((run) => run.runId));
+      return [...current.filter((run) => !incoming.has(run.runId)), ...next.map((run) => {
         const saved = latest.get(run.runId);
-        return saved && saved.seq > run.seq ? saved : run;
+        // An unchanged review keeps its object, so nothing about it renders again.
+        return saved && (saved.seq > run.seq || saved.seq === run.seq && saved.planning && saved.completedAt) ? saved : run;
       })];
     });
-    setSystem(system);
-    if (system.legacyTasksEnabled) {
-      const legacyResponse = await fetch("/api/legacy-tasks", {
-        credentials: "same-origin",
-      });
-      if (!legacyResponse.ok) {
-        throw new Error("Unable to load the configured legacy task root.");
-      }
-      setLegacyTasks(await legacyResponse.json());
-    } else {
-      setLegacyTasks([]);
-      setLegacyTask(null);
-    }
-    setSelectedRunId(
-      (current) =>
-        current ??
-        next.find((run) => run.runId === draft.current.selectedRunId)?.runId ??
-        next.find((run) => run.planning && run.runId === new URLSearchParams(location.search).get("run"))?.runId ??
-        next.find((run) => run.actions.length > 0)?.runId ??
-        next.find((run) => !run.completedAt)?.runId ??
-        next.find(run => legacyDemo || Boolean(run.planning))?.runId ??
-        null,
-    );
+    setSystem(state);
+    const wanted = drafts.current!.state.selectedRunId;
+    const linked = new URLSearchParams(location.search).get("run");
+    setSelectedRunId((current) => current ?? (
+      next.find((run) => run.runId === wanted) ??
+      next.find((run) => run.planning && run.runId === linked) ??
+      next.find((run) => run.actions.length > 0) ??
+      next.find((run) => !run.completedAt) ??
+      next.find((run) => legacyDemo || Boolean(run.planning))
+    )?.runId ?? null);
   }
-
-  useEffect(() => {
-    let events: EventSource | null = null;
-    let disposed = false;
-    const capability = window.location.hash.slice(1);
-    withSessionLock(async () => {
-      if (disposed) return;
-      const token = await bootstrap(capability);
-      if (disposed) return;
-      setCsrf(token);
-      let initializing = true;
-      const open = () => {
-      events?.close();
-      const stream = events = new EventSource("/api/events", { withCredentials: true });
-      events.addEventListener("ready", () => {
-        setConnected(true);
-        if (!initializing) {
-          void withSessionLock(refresh, "shared").catch(() => setNotice("Couldn't sync history. Reload to check the latest status."));
-        }
-      });
-      stream.onerror = () => {
-        setConnected(false);
-        if (desktop && stream.readyState === EventSource.CLOSED) {
-          void fetch("/api/system", { credentials: "same-origin" })
-            .then(async response => { if (await sessionEnded(response)) await renewWindow(); })
-            .catch(() => {});
-        }
-      };
-      events.addEventListener("projection", (event) => {
-        const projection = JSON.parse((event as MessageEvent).data) as RunProjection;
-        // Keep history targets steady while background runs stream updates.
-        setRuns((current) => mergeRun(current, projection));
-      });
-      // Sent on every change, so a memory warning goes away when it is over.
-      events.addEventListener("system", (event) => {
-        const update = JSON.parse((event as MessageEvent).data) as SystemState;
-        setSystem((current) => ({ ...current, ...update }));
-      });
-      events.addEventListener("activity", (event) => {
-        const entry = JSON.parse((event as MessageEvent).data) as AgentActivityEntry;
-        setActivity((current) => {
-          if (current.some((existing) => existing.seq === entry.seq)) return current;
-          return [...current.slice(-799), entry];
-        });
-      });
-      events.addEventListener("identity", (event) => {
-        const item = JSON.parse((event as MessageEvent).data) as AgentModelIdentity;
-        setIdentity((current) => ({
-          ...current,
-          [`${item.runId}:${item.role}`]: item,
-        }));
-      });
-      };
-      open();
-      reconnect.current = () => { if (!disposed) open(); };
-      // Wait for the subscription before taking the first snapshot. Merely
-      // constructing EventSource doesn't mean its cookie has reached the server.
-      await waitForStream(events!);
-      if (disposed) return;
-      initializing = false;
-      if (desktop) await restoreSavedState();
-      await refresh();
-    }).catch((caught) => {
-      events?.close();
-      if (!disposed) setFatalError(caught instanceof Error ? caught.message : String(caught));
-    });
-    return () => { disposed = true; events?.close(); };
-  }, []);
 
   // Menu commands and wake-from-sleep arrive from the app.
   const exportCommand = useRef<() => void>(() => {});
@@ -401,7 +217,7 @@ export function App() {
     if (!desktop) return;
     const handle = (event: Event) => {
       const name = (event as CustomEvent<string>).detail;
-      if (name === "wake") reconnect.current();
+      if (name === "wake") reconnect();
       else if (name === "new") {
         if (selectedRunId) setCreatorOpen(true);
         else document.querySelector<HTMLTextAreaElement>('textarea[name="goal"]')?.focus();
@@ -416,14 +232,30 @@ export function App() {
     return () => window.removeEventListener("quorum-command", handle);
   }, [selectedRunId]);
 
-  poster.current = (state) => post("/api/ui-state", state);
-  useEffect(() => {
-    latest.current = {
-      ...latest.current, goal, workspace, projectRunId, theme,
-      ...(selectedRunId ? { selectedRunId } : {}),
-    };
-    saveDraftSoon();
+  // Before the next event, so that saving at once never misses the last key.
+  useLayoutEffect(() => {
+    drafts.current!.change({ goal, workspace, projectRunId, theme, ...(selectedRunId ? { selectedRunId } : {}) });
   }, [goal, workspace, projectRunId, theme, selectedRunId, draftLoaded]);
+  // Save before the window goes away. Quitting gives the page no warning, but
+  // the Command key of its shortcut comes first.
+  useEffect(() => {
+    if (!desktop) return;
+    const save = () => void drafts.current!.flush();
+    const leaving = () => { if (document.hidden) save(); };
+    const command = (event: KeyboardEvent) => { if (event.key === "Meta") save(); };
+    document.addEventListener("visibilitychange", leaving);
+    window.addEventListener("pagehide", save);
+    window.addEventListener("blur", save);
+    window.addEventListener("keydown", command, true);
+    return () => {
+      document.removeEventListener("visibilitychange", leaving);
+      window.removeEventListener("pagehide", save);
+      window.removeEventListener("blur", save);
+      window.removeEventListener("keydown", command, true);
+    };
+  }, []);
+  // Changes made while the service was away are still unsaved.
+  useEffect(() => { if (connected) void drafts.current!.flush(); }, [connected]);
 
   useLayoutEffect(() => {
     if (!selectedRunId) return;
@@ -435,7 +267,7 @@ export function App() {
 
   async function createRun(event: Event): Promise<void> {
     event.preventDefault();
-    if (!csrf || submittingRef.current || workspacePickerOpen) return;
+    if (!ready || submittingRef.current || workspacePickerOpen) return;
     const form = new FormData(event.currentTarget as HTMLFormElement);
     if (!String(form.get("goal") ?? "").trim()) {
       setSubmitError("Describe a question or goal before starting.");
@@ -517,8 +349,7 @@ export function App() {
       setSelectedRunId(body.runId);
       setCreatorOpen(false);
       setGoal("");
-      draft.current = {};
-      latest.current = { ...latest.current, goal: "", fields: {}, workspace: "", projectRunId: "" };
+      drafts.current!.change({ goal: "", fields: {}, workspace: "", projectRunId: "" });
       setComposerVersion((version) => version + 1);
       if (!legacyDemo) changeProject("", "");
       setExportOutcome(null);
@@ -566,20 +397,6 @@ export function App() {
     }
   }
 
-  const legacyRequest = useRef(0);
-  async function selectLegacyTask(id: string): Promise<void> {
-    const version = ++legacyRequest.current;
-    try {
-      const response = await readWithSession(`/api/legacy-tasks/${encodeURIComponent(id)}`);
-      const body = await response.json();
-      if (version !== legacyRequest.current) return;
-      if (response.ok) setLegacyTask(body);
-      else setNotice(describeError(body.error, "Unable to load the legacy task."));
-    } catch {
-      if (version === legacyRequest.current) setNotice("Unable to load the legacy task. Check the connection and try again.");
-    }
-  }
-
   async function retryPreflight(provider: ProviderRole): Promise<void> {
     await runAction("retry-preflight", "Preflight retry failed.", { provider });
   }
@@ -593,10 +410,13 @@ export function App() {
     if (run) setRuns((current) => mergeRun(current, run));
   }
 
+  const exporting = useRef(false);
   async function exportRun(): Promise<void> {
-    if (!selected) return;
+    if (!selected || exporting.current) return;
+    exporting.current = true;
     setExportOutcome(null);
-    const result = await runAction<{ destination: string }>("export", "Unable to export the collaboration.");
+    const result = await runAction<{ destination: string }>("export", "Unable to export the collaboration.")
+      .finally(() => { exporting.current = false; });
     if (!result) return;
     setExportOutcome({ runId: selected.runId, destination: result.destination });
     // The export buttons and the menu can be far below where the path appears.
@@ -628,6 +448,57 @@ export function App() {
     }
   }
 
+  function select(id: string): void {
+    focusRun.current = true;
+    setSelectedRunId(id);
+    setCreatorOpen(false);
+    if (id === selected?.runId) {
+      document.getElementById("run-goal-heading")?.focus();
+      focusRun.current = false;
+    }
+  }
+  function continueRun(): void {
+    changeProject(selected!.runId, selected!.goal?.projectContext || "");
+    setContinueId(selected!.runId);
+    setCreatorOpen(true);
+  }
+
+  // The same values on every render, so that they never cause one.
+  const actions = {
+    changeProject: useStable(changeProject),
+    applyWorkspace: useStable(applyWorkspace),
+    chooseWorkspace: useStable(chooseWorkspace),
+    savedFields: useStable(() => drafts.current!.state.fields),
+    onFields: useStable((fields: Record<string, string | boolean>) => drafts.current!.change({ fields })),
+    onReadableRoots: useStable((value: string) => {
+      setReadableRootsTouched(true);
+      setReadableRootsText(value);
+    }),
+    createRun: useStable(createRun),
+    select: useStable(select),
+    compose: useStable(() => setCreatorOpen(true)),
+    continueRun: useStable(continueRun),
+    cancelRun: useStable(cancelRun),
+    exportRun: useStable(exportRun),
+    retryPreflight: useStable(retryPreflight),
+    decideAction: useStable(decideAction),
+    openCouncil: useStable(openCouncil),
+    askAdvisor: useStable(askAdvisor),
+    listen: useStable((listener: (message: LiveMessage) => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    }),
+  };
+  // A closed composer does not follow history, so updates leave it alone.
+  const composing = Boolean(ready && (heroComposer || dialogComposer) && !legacyDemo);
+  const composerRuns = useRef(runs);
+  if (composing) composerRuns.current = runs;
+  const councilSource = runs.find((run) => run.runId === selected?.goal?.council?.runId);
+  const council = useMemo(() => selected?.planning && (
+    <CouncilPanel key={selected.council?.stage ?? "invite"} run={selected} post={post} open={actions.openCouncil}
+      linked={linkedCouncil} source={councilSource} />
+  ), [selected, linkedCouncil, councilSource]);
+
   if (fatalError) {
     return (
       <main class="fatal">
@@ -637,6 +508,7 @@ export function App() {
           <div role="alert" class="error">
             {fatalError}
           </div>
+          <button type="button" class="btn" onClick={() => location.reload()}>Try again</button>
         </div>
       </main>
     );
@@ -645,27 +517,22 @@ export function App() {
   const composerProps: ComposerProps = {
     goal, setGoal,
     legacyDemo,
-    csrf,
+    ready,
     workspace,
-    runs, continueId, projectRunId, changeProject, active: Boolean(csrf && (heroComposer || dialogComposer) && !legacyDemo),
-    applyWorkspace,
-    chooseWorkspace,
+    runs: composerRuns.current, continueId, projectRunId, active: composing,
+    changeProject: actions.changeProject,
+    applyWorkspace: actions.applyWorkspace,
+    chooseWorkspace: actions.chooseWorkspace,
     workspacePickerOpen,
     workspacePickerError,
     readableRootsText,
-    draft,
     draftLoaded,
-    onFields: (fields) => {
-      latest.current.fields = fields;
-      saveDraftSoon();
-    },
-    onReadableRoots: (value) => {
-      setReadableRootsTouched(true);
-      setReadableRootsText(value);
-    },
+    savedFields: actions.savedFields,
+    onFields: actions.onFields,
+    onReadableRoots: actions.onReadableRoots,
     advisorSetupEnabled,
     setAdvisorSetupEnabled,
-    onSubmit: createRun,
+    onSubmit: actions.createRun,
     submitting,
     submitError,
   };
@@ -675,19 +542,11 @@ export function App() {
   return (
     <div class="app">
       <button type="button" class="skip-link" onClick={() => document.getElementById("main-content")?.focus()}>Skip to content</button>
-      <Sidebar
+      <Navigation
         runs={runs}
         selectedId={selected?.runId ?? null}
-        onSelect={(id) => {
-          focusRun.current = true;
-          setSelectedRunId(id);
-          setCreatorOpen(false);
-          if (id === selected?.runId) {
-            document.getElementById("run-goal-heading")?.focus();
-            focusRun.current = false;
-          }
-        }}
-        onNew={() => setCreatorOpen(true)}
+        onSelect={actions.select}
+        onNew={actions.compose}
         hideNew={heroComposer}
         theme={theme}
         onTheme={setTheme}
@@ -702,7 +561,7 @@ export function App() {
             {!legacyDemo && <Guide/>}
             <span class={connected ? "stream-badge" : "stream-badge stale"}><Radio size={15}/>{connected ? "Live" : "Connecting"}</span>
           </div>
-          {csrf && !connected && <div role="status" class="banner banner-warn">Reconnecting to the local service. Progress may be out of date.</div>}
+          {ready && !connected && <div role="status" class="banner banner-warn">Reconnecting to the local service. Progress may be out of date.</div>}
           {notice ? (
             <div role="alert" class="banner banner-error">
               <span class="banner-icon" aria-hidden="true">
@@ -727,7 +586,7 @@ export function App() {
             <div class="hero">
               <section class="card hero-composer" aria-labelledby="new-run-heading">
                 {legacyDemo ? <h2 id="new-run-heading">New collaboration</h2> : <BriefHeader/>}
-                <Composer key={composerVersion} {...composerProps} />
+                <Brief key={composerVersion} {...composerProps} />
               </section>
               <HowItWorks />
             </div>
@@ -735,47 +594,31 @@ export function App() {
 
           {selected ? (
             <div class="run-workspace" key={selected.runId}>
-              <RunHeader
+              <Header
                 connected={connected}
                 run={selected}
                 exportOutcome={exportOutcome}
-                onContinue={() => {
-                  changeProject(selected.runId, selected.goal?.projectContext || "");
-                  setContinueId(selected.runId);
-                  setCreatorOpen(true);
-                }}
-                onCancel={cancelRun}
+                onContinue={actions.continueRun}
+                onCancel={actions.cancelRun}
                 cancelling={cancelling === selected.runId}
-                onExport={exportRun}
+                onExport={actions.exportRun}
               />
               {selected.goal?.continuation && <button type="button" class="parent-link" onClick={() => {
                 focusRun.current = true;
                 setSelectedRunId(selected.goal!.continuation!.runId);
               }}><CornerDownRight size={14}/> Continued from {runs.find(r => r.runId === selected.goal?.continuation?.runId)?.planning?.documents.at(-1)?.title || "an earlier answer"}</button>}
               {selected.actions.length ? (
-                <ActionDrawer actions={selected.actions} heldForMemory={selected.waitingForMemory} onRetry={retryPreflight} onAction={decideAction} />
+                <Decisions actions={selected.actions} heldForMemory={selected.waitingForMemory} onRetry={actions.retryPreflight} onAction={actions.decideAction} />
               ) : null}
               {selected.planning ? (
                 <div class="study">
-                  {selected.council ? <CouncilActivity run={selected}/> : <ActivityRail run={selected} connected={connected} post={post} />}
+                  {selected.council ? <CouncilLog run={selected}/> : <Activity run={selected} connected={connected} post={post} />}
                   <div class="reading-pane">
-                    <PlanningView connected={connected} key={selected.runId} run={selected} onExport={exportRun}
-                      council={<CouncilPanel key={selected.council?.stage ?? "invite"} run={selected} post={post} open={openCouncil}
-                        linked={linkedCouncil}
-                        source={runs.find(r=>r.runId === selected.goal?.council?.runId)}/>} />
+                    <Reading connected={connected} run={selected} onExport={actions.exportRun} council={council} />
                   </div>
                 </div>
               ) : (
-                <ExecutionView
-                  run={selected}
-                  activity={activity}
-                  identity={identity}
-                  advisorEnabled={advisorEnabled}
-                  advisorView={advisorView}
-                  reactiveWakesUsed={reactiveWakesUsed}
-                  csrf={csrf}
-                  onAsk={askAdvisor}
-                />
+                <Execution run={selected} ready={ready} listen={actions.listen} onAsk={actions.askAdvisor} />
               )}
               <div class="sr-only" role="status" aria-live="polite">
                 Collaboration status: {selectedStatus?.label}. State {humanize(selected.state)}.
@@ -784,13 +627,13 @@ export function App() {
           ) : null}
 
           {system.legacyTasksEnabled ? (
-            <LegacyBrowser tasks={legacyTasks} selected={legacyTask} onSelect={selectLegacyTask} />
+            <LegacyTasks onNotice={setNotice} />
           ) : null}
         </div>
       </main>
       {selected ? (
         <ComposerDialog open={dialogComposer} onClose={() => { dismissPicker(); setCreatorOpen(false); }} onClosed={focusSelectedRun}>
-          <Composer key={composerVersion} {...composerProps} />
+          <Brief key={composerVersion} {...composerProps} />
         </ComposerDialog>
       ) : null}
     </div>

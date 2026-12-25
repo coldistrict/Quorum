@@ -1,9 +1,10 @@
 import { useClock } from "./clock.ts";
-import { useEffect, useRef, useState } from "preact/hooks";
-import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
+import { useState } from "preact/hooks";
+import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3 } from "lucide-preact";
 import { getPlanningLimits, type PlanningCallIdentity, type RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "./history.ts";
 import { Markdown, PhaseTimeline } from "./planning-view.tsx";
+import { Sheet } from "./sheet.tsx";
 import { PHASE_NAME, ROLES, challengeLabel, planningStages, stillFinishing } from "./stages.ts";
 import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, humanize, modelLabel, planningModelInfo } from "./ui.tsx";
 
@@ -42,7 +43,6 @@ function Contribution({
   close: () => void;
   open: (step: Step) => Promise<string>;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const output = step.output as {
     title?: string;
     body?: string;
@@ -52,39 +52,23 @@ function Contribution({
   };
   const model = identity?.output as PlanningCallIdentity | undefined;
   const [request, setRequest] = useState("");
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   return (
-    <dialog
-      class="composer-dialog contribution"
-      ref={ref}
-      aria-labelledby="contribution-title"
+    <Sheet
+      open
       onClose={close}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) e.currentTarget.close();
-      }}
-    >
-      <div class="dialog-panel">
-        <div class="dialog-head">
-          <div>
-            <p class="contributor">
-              <ProviderMark role={step.role} />
-              {PROVIDER_NAME[step.role]} · {label}
-            </p>
-            <h2 id="contribution-title">{output.title || humanize(output.verdict || "Review")}</h2>
-          </div>
-          <button
-            type="button"
-            class="btn btn-icon"
-            aria-label="Close contribution"
-            onClick={() => ref.current?.close()}
-          >
-            <X size={16} />
-          </button>
+      class="contribution"
+      labelledBy="contribution-title"
+      closeLabel="Close contribution"
+      heading={
+        <div>
+          <p class="contributor">
+            <ProviderMark role={step.role} />
+            {PROVIDER_NAME[step.role]} · {label}
+          </p>
+          <h2 id="contribution-title">{output.title || humanize(output.verdict || "Review")}</h2>
         </div>
+      }
+    >
         <Markdown text={output.body || output.rationale || ""} />
         {output.objections?.map((o) => (
           <div class="objection-fix">
@@ -119,8 +103,7 @@ function Contribution({
             </small>
           </div>
         )}
-      </div>
-    </dialog>
+    </Sheet>
   );
 }
 

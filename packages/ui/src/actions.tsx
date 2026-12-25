@@ -1,5 +1,5 @@
 import type { ActionCard, ProviderRole } from "@collab/contracts";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { appName, desktop, signIn } from "./desktop.ts";
 import { Icon, PROVIDER_NAME, ProviderMark } from "./ui.tsx";
 
@@ -12,9 +12,24 @@ export function ActionDrawer({
   actions: ActionCard[];
   /** The pause will be lifted without the person. */
   heldForMemory?: boolean | undefined;
-  onRetry: (agent: ProviderRole) => void;
-  onAction: (card: ActionCard, label: string, details?: string) => void;
+  onRetry: (agent: ProviderRole) => Promise<void>;
+  onAction: (card: ActionCard, label: string, details?: string) => Promise<void>;
 }) {
+  // A second click before the reply would decide twice.
+  const [sending, setSending] = useState<{ card: string; label: string } | null>(null);
+  const deciding = useRef(false);
+  async function decide(card: ActionCard, label: string, details = ""): Promise<void> {
+    if (deciding.current) return;
+    deciding.current = true;
+    setSending({ card: card.id, label });
+    try {
+      if (label === "Retry preflight" && card.agent) await onRetry(card.agent);
+      else await onAction(card, label, details);
+    } finally {
+      deciding.current = false;
+      setSending(null);
+    }
+  }
   const [details, setDetails] = useState<Record<string, string>>({});
   // Cancelling from a reconciliation card ends the whole run; require a
   // second, explicitly labelled click so a cleanup-minded click cannot
@@ -101,7 +116,7 @@ export function ActionDrawer({
                     event.preventDefault();
                     const label = action.requiresDetailsFor?.length === 1 ? action.requiresDetailsFor[0] : undefined;
                     if (label && action.actions.includes(label) && event.currentTarget.value.trim() && !event.repeat) {
-                      onAction(action, label, event.currentTarget.value);
+                      void decide(action, label, event.currentTarget.value);
                     }
                   }
                 }}
@@ -129,23 +144,20 @@ export function ActionDrawer({
                   type="button"
                   class={armed ? "btn btn-danger" : index === 0 && !isCancel ? "btn btn-primary" : "btn"}
                   onClick={() => {
-                    if (label === "Retry preflight" && action.agent) {
-                      onRetry(action.agent);
-                      return;
-                    }
                     if (guardedCancel && !armed) {
                       setArmedCancel(action.id);
                       return;
                     }
                     setArmedCancel(null);
-                    onAction(action, label, details[action.id] ?? "");
+                    void decide(action, label, details[action.id]);
                   }}
-                  disabled={
+                  disabled={sending !== null ||
                     action.requiresDetailsFor?.includes(label) === true &&
                     !(details[action.id] ?? "").trim()
                   }
                 >
-                  {armed ? "Click again to cancel the whole run" : isCancel ? "Cancel review" : label}
+                  {sending?.card === action.id && sending.label === label ? "Sending…"
+                    : armed ? "Click again to cancel the whole run" : isCancel ? "Cancel review" : label}
                 </button>
               );
             })}

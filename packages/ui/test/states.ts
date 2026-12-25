@@ -220,6 +220,177 @@ check("the memory note follows the service, and only while there is work to slow
   await expect(note).toHaveCount(0);
 });
 
+/* ---------- drafts ---------- */
+
+const brief = (page: Page) => page.locator('textarea[name="goal"]').first();
+const saves = (service: Service) => service.state.requests.filter(({ method, path }) => method === "POST" && path === "/api/ui-state");
+
+check("typing while a saved draft still loads is not overwritten by it", async ({ page, service }) => {
+  service.state.answer = (method, path) =>
+    method === "GET" && path === "/api/ui-state" ? { delay: 700, body: { goal: "The old brief", workspace: "/old/project", theme: "dark" } } : undefined;
+  await page.goto(service.launchUrl);
+  await brief(page).fill("A new thought");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(brief(page)).toHaveValue("A new thought");
+  await expect.poll(() => saves(service).at(-1)?.body.goal).toBe("A new thought");
+});
+
+check("a draft is saved while the typing goes on, and at once before the window can go", async ({ page, service, open, hide }) => {
+  await open();
+  await page.waitForTimeout(500);
+  // Longer than the old pause of 300 ms, but never pausing that long.
+  await brief(page).pressSequentially("A brief typed without a pause", { delay: 40 });
+  assert.ok(saves(service).some(({ body }) => body.goal?.length > 4 && body.goal.length < 29), "nothing was saved while typing");
+  const settled = async (text: string) => expect.poll(() => saves(service).at(-1)?.body.goal, { timeout: 150, intervals: [10] }).toBe(text);
+  await page.waitForTimeout(500);
+  // The Command key of the quit shortcut.
+  await brief(page).press("End");
+  await page.keyboard.type("!");
+  await page.keyboard.down("Meta");
+  await settled("A brief typed without a pause!");
+  await page.keyboard.up("Meta");
+  await page.keyboard.type("?");
+  await hide(true);
+  await settled("A brief typed without a pause!?");
+});
+
+check("a slow save cannot land after a newer one", async ({ page, service, open }) => {
+  service.state.answer = async (method, path, body) => {
+    // The first words take a while to be written down, the rest does not.
+    if (method === "POST" && path === "/api/ui-state" && body.goal === "First") await new Promise((done) => setTimeout(done, 1200));
+    return undefined;
+  };
+  await open();
+  await brief(page).fill("First");
+  await page.waitForTimeout(500);
+  await brief(page).fill("First and second");
+  await page.waitForTimeout(1500);
+  assert.equal((service.state.uiState as { goal?: string }).goal, "First and second");
+});
+
+check("a draft that cannot be read is never replaced by an empty one", async ({ page, service, open }) => {
+  service.state.runs = [finishedRun("run_done", { heavy: false }), finishedRun("run_other", { heavy: false })];
+  let broken = true;
+  service.state.uiState = { goal: "Keep me" };
+  service.state.answer = (method, path) => broken && method === "GET" && path === "/api/ui-state" ? { status: 500, body: { error: "BROKEN" } } : undefined;
+  await open();
+  await page.locator(".run-item").nth(1).click();
+  await page.waitForTimeout(600);
+  assert.equal((service.state.uiState as { goal?: string }).goal, "Keep me");
+  // It is read again once the service is back.
+  broken = false;
+  service.drop();
+  await expect.poll(() => brief(page).inputValue(), { timeout: 8000 }).toBe("Keep me");
+});
+
+check("a brief too long to be kept as a draft says so", async ({ page, service, open }) => {
+  service.state.answer = (method, path, body) =>
+    method === "POST" && path === "/api/ui-state" && JSON.stringify(body).length > 65_536 ? { status: 400, body: { error: "REQUEST_TOO_LARGE" } } : undefined;
+  await open();
+  await brief(page).fill("Long. ".repeat(12_000));
+  await expect(page.getByRole("alert")).toContainText("too long to keep as a draft");
+});
+
+/* ---------- connection ---------- */
+
+check("a session that expires while the window reconnects is renewed instead of hanging", async ({ page, service, open }) => {
+  service.state.runs = [waitingRun()];
+  await open();
+  // A save would find out first, by another way than the one checked here.
+  await expect.poll(() => saves(service).length).toBeGreaterThan(0);
+  await page.waitForTimeout(400);
+  let expired = true;
+  service.state.answer = (method, path) => {
+    if (path === "/bootstrap") expired = false;
+    return expired && path.startsWith("/api/") && path !== "/api/events" ? { status: 403, body: { error: "SESSION_INVALID_OR_EXPIRED" } } : undefined;
+  };
+  service.drop();
+  // The old page waited for a lock that it held itself, and so did every later action.
+  await expect.poll(() => expired, { timeout: 8000 }).toBe(false);
+  await page.getByLabel("Your answer").fill("Two hours");
+  await page.getByRole("button", { name: "Answer", exact: true }).click();
+  await expect.poll(() => service.state.requests.some(({ path }) => path.includes("/actions/"))).toBe(true);
+});
+
+for (const desktop of [true, false]) {
+  check(`a refused event stream is opened again (${desktop ? "Mac window" : "browser"})`, async ({ page, service, open }) => {
+    service.state.runs = [bothDrafting()];
+    await open();
+    service.state.streams = false;
+    service.drop();
+    const lost = page.getByText(/Reconnecting to the local service/);
+    await expect(lost).toBeVisible();
+    await page.waitForTimeout(3500);
+    service.state.streams = true;
+    await expect(lost).toBeHidden({ timeout: 10_000 });
+    const run = bothDrafting();
+    run.seq = 99;
+    run.workers.claude.state = "waiting_handoff";
+    service.publish(run);
+    await expect(page.locator(".live-note strong")).toHaveText("Codex is writing an independent draft");
+  }, { desktop });
+}
+
+check("a first reading that fails offers another try", async ({ page, service }) => {
+  let broken = true;
+  service.state.runs = [finishedRun("run_done", { heavy: false })];
+  service.state.answer = (_method, path) => broken && path === "/api/runs" ? { status: 500, body: { error: "BROKEN" } } : undefined;
+  await page.goto(service.launchUrl);
+  await expect(page.getByRole("alert")).toContainText("Unable to load collaboration history");
+  broken = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator(".run-header")).toBeVisible();
+});
+
+/* ---------- actions and dialogs ---------- */
+
+check("an answer clicked twice is sent once, and can be sent again after a failure", async ({ page, service, open }) => {
+  service.state.runs = [waitingRun()];
+  const sent = () => service.state.requests.filter(({ path }) => path.includes("/actions/")).length;
+  service.state.answer = (_method, path) => path.includes("/actions/") ? { delay: 300, status: 500, body: { error: "BROKEN" } } : undefined;
+  await open();
+  await page.getByLabel("Your answer").fill("Two hours");
+  await page.getByRole("button", { name: "Answer", exact: true }).dblclick();
+  await expect(page.getByRole("button", { name: "Sending…" })).toBeDisabled();
+  await expect(page.getByRole("alert")).toBeVisible();
+  assert.equal(sent(), 1);
+  await expect(page.getByLabel("Your answer")).toHaveValue("Two hours");
+  await page.getByRole("button", { name: "Answer", exact: true }).click();
+  await expect.poll(sent).toBe(2);
+});
+
+check("selecting text past the edge of a dialog keeps it open; a click beside it closes it", async ({ page, service, open }) => {
+  service.state.runs = [finishedRun("run_done", { heavy: false })];
+  await open();
+  await page.locator(".call-log button").first().click();
+  const dialog = page.getByRole("dialog");
+  const text = (await dialog.locator(".document-markdown").boundingBox())!;
+  await page.mouse.move(text.x + 40, text.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(6, text.y + 8, { steps: 4 });
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(6, 400);
+  await expect(dialog).toHaveCount(0);
+});
+
+check("an update to one review leaves every other row of history untouched", async ({ page, service, open }) => {
+  const busy = bothDrafting();
+  service.state.runs = [finishedRun("run_done", { heavy: false }), busy, finishedRun("run_other", { heavy: false })];
+  service.state.uiState = { selectedRunId: "run_done" };
+  await open();
+  await page.evaluate(`{
+    window.touched = [];
+    new MutationObserver((list) => list.forEach(({ target }) => window.touched.push((target.nodeType === 1 ? target : target.parentElement).closest(".run-item, .reading-pane, .activity-rail")?.title || "elsewhere")))
+      .observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  }`);
+  busy.seq++;
+  busy.workers.claude.state = "waiting_handoff";
+  service.publish(busy);
+  await expect(page.locator(".run-item-status").nth(1)).toHaveText("Codex · Independent drafts");
+  assert.deepEqual([...new Set(await page.evaluate("window.touched") as string[])], [busy.goal!.goal]);
+});
+
 /* ---------- run ---------- */
 
 const browser = await chromium.launch();

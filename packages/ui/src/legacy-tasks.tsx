@@ -1,6 +1,9 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { describeError } from "./errors.ts";
+import { readWithSession } from "./session.ts";
 import { Icon } from "./ui.tsx";
 
-export interface LegacyTaskSummary {
+interface LegacyTaskSummary {
   id: string;
   name: string;
   goal: string;
@@ -9,7 +12,7 @@ export interface LegacyTaskSummary {
   readOnly: true;
 }
 
-export interface LegacyTaskDetail {
+interface LegacyTaskDetail {
   id: string;
   name: string;
   state: Record<string, unknown> | null;
@@ -21,15 +24,30 @@ export interface LegacyTaskDetail {
   readOnly: true;
 }
 
-export function LegacyBrowser({
-  tasks,
-  selected,
-  onSelect,
-}: {
-  tasks: LegacyTaskSummary[];
-  selected: LegacyTaskDetail | null;
-  onSelect: (id: string) => void;
-}) {
+export function LegacyBrowser({ onNotice }: { onNotice: (message: string) => void }) {
+  const [tasks, setTasks] = useState<LegacyTaskSummary[]>([]);
+  const [selected, setSelected] = useState<LegacyTaskDetail | null>(null);
+  useEffect(() => {
+    readWithSession("/api/legacy-tasks")
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        setTasks(await response.json());
+      })
+      .catch(() => onNotice("Unable to load the configured legacy task root."));
+  }, []);
+  const request = useRef(0);
+  async function onSelect(id: string): Promise<void> {
+    const version = ++request.current;
+    try {
+      const response = await readWithSession(`/api/legacy-tasks/${encodeURIComponent(id)}`);
+      const body = await response.json();
+      if (version !== request.current) return;
+      if (response.ok) setSelected(body);
+      else onNotice(describeError(body.error, "Unable to load the legacy task."));
+    } catch {
+      if (version === request.current) onNotice("Unable to load the legacy task. Check the connection and try again.");
+    }
+  }
   return (
     <section class="card legacy-browser" aria-labelledby="legacy-heading">
       <div class="section-heading">

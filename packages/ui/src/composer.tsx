@@ -5,13 +5,14 @@ import { Destination, Examples, ModelFields } from "./brief.tsx";
 import { appName } from "./desktop.ts";
 import { applyFields, readFields, type SavedState } from "./drafts.ts";
 import { ReviewSettings } from "./review-settings.tsx";
+import { Sheet } from "./sheet.tsx";
 import { Icon } from "./ui.tsx";
 
 export interface ComposerProps {
   goal: string;
   setGoal: (value: string) => void;
   legacyDemo: boolean;
-  csrf: string;
+  ready: boolean;
   workspace: string;
   runs: RunProjection[];
   projectRunId: string;
@@ -29,8 +30,8 @@ export interface ComposerProps {
   onSubmit: (event: Event) => void;
   submitting: boolean;
   submitError: string;
-  /** A draft to put back, and a flag that turns true once it has loaded. */
-  draft: { current: SavedState };
+  /** Choices to put back, and a flag that turns true once a saved draft has loaded. */
+  savedFields: () => SavedState["fields"];
   draftLoaded: boolean;
   onFields: (fields: Record<string, string | boolean>) => void;
 }
@@ -38,7 +39,7 @@ export interface ComposerProps {
 export function Composer(props: ComposerProps) {
   const {
     legacyDemo,
-    csrf,
+    ready,
     workspace,
     runs, projectRunId, changeProject, active, continueId,
     applyWorkspace,
@@ -57,9 +58,8 @@ export function Composer(props: ComposerProps) {
   const errorRef = useRef<HTMLParagraphElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {
-    if (props.draftLoaded && props.draft.current.fields && formRef.current) {
-      applyFields(formRef.current, props.draft.current.fields);
-    }
+    const fields = props.savedFields();
+    if (fields && formRef.current) applyFields(formRef.current, fields);
   }, [props.draftLoaded]);
   const { goal, setGoal } = props;
   useLayoutEffect(() => {
@@ -87,7 +87,7 @@ export function Composer(props: ComposerProps) {
             type="button"
             class="btn choose-folder"
             onClick={chooseWorkspace}
-            disabled={!csrf || workspacePickerOpen}
+            disabled={!ready || workspacePickerOpen}
           >
             {Icon.folder({ size: 15 })}
             {workspacePickerOpen ? "Choosing…" : "Choose folder…"}
@@ -270,7 +270,7 @@ export function Composer(props: ComposerProps) {
             : `Read-only sources. ${appName} checks each subscription before use.`}
         </small>
         <div class="composer-submit">
-          <button class="btn btn-primary btn-lg" type="submit" disabled={!csrf || submitting || workspacePickerOpen}>
+          <button class="btn btn-primary btn-lg" type="submit" disabled={!ready || submitting || workspacePickerOpen}>
             {submitting ? <><span class="spinner" aria-hidden="true" /> Starting…</> : <>Start collaboration {Icon.arrow({ size: 16 })}</>}
           </button>
           <small class="shortcut-hint">⌘ / Ctrl + Enter to start</small>
@@ -281,39 +281,11 @@ export function Composer(props: ComposerProps) {
 }
 
 export function ComposerDialog({ open, onClose, onClosed, children }: { open: boolean; onClose: () => void; onClosed: () => void; children: ComponentChildren }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-      dialog.querySelector<HTMLTextAreaElement>('textarea[name="goal"]')?.focus();
-    }
-    if (!open && dialog.open) dialog.close();
-  }, [open]);
   return (
-    <dialog
-      ref={ref}
-      class="composer-dialog"
-      aria-labelledby="new-run-heading"
-      onClose={() => { onClose(); onClosed(); }}
-      onClick={(event) => {
-        // Click on the backdrop (outside the panel) closes the sheet.
-        if (event.target === ref.current) onClose();
-      }}
-    >
-      <div class="dialog-panel">
-        <div class="dialog-head">
-          <div>
-            <p class="eyebrow">{appName} workspace</p>
-            <h2 id="new-run-heading">New collaboration</h2>
-          </div>
-          <button type="button" class="btn btn-icon" onClick={onClose} aria-label="Close">
-            {Icon.x({ size: 16 })}
-          </button>
-        </div>
-        {children}
-      </div>
-    </dialog>
+    <Sheet open={open} onClose={() => { onClose(); onClosed(); }} labelledBy="new-run-heading" closeLabel="Close"
+      focus='textarea[name="goal"]'
+      heading={<h2 id="new-run-heading">New collaboration</h2>}>
+      {children}
+    </Sheet>
   );
 }
