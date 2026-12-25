@@ -187,6 +187,39 @@ check("a question from one provider does not claim that the other one stopped", 
   assert.deepEqual(await animations(page), []);
 });
 
+/* ---------- memory ---------- */
+
+check("the memory note follows the service, and only while there is work to slow down", async ({ page, service, open }) => {
+  const pressed = { degraded: true, reason: "Resource pressure: red; RSS 74 MiB; event-loop lag 0.0 ms", serializeAgents: true,
+    admitHeavyWork: false, lastSample: { rssBytes: 1, memoryPressure: "red", eventLoopLagMs: 0 }, legacyTasksEnabled: false };
+  const calm = { ...pressed, degraded: false, reason: null, serializeAgents: false, admitHeavyWork: true };
+  const busy = bothDrafting();
+  service.state.runs = [busy, waitingRun(), finishedRun("run_done", { heavy: false })];
+  service.state.system = pressed;
+  service.state.uiState = { selectedRunId: busy.runId };
+  await open();
+  const note = page.locator(".banner-warn");
+  await expect(note).toHaveText("Your Mac is low on memory. Steps already running will finish. New ones wait until there is room, then continue by themselves.");
+  // It used to be read once, when the page loaded, and then stayed for ever.
+  service.send("system", calm);
+  await expect(note).toHaveCount(0);
+  service.send("system", pressed);
+  await expect(note).toHaveCount(1);
+  // The review itself says the same, with what to do about it.
+  busy.seq++;
+  busy.waitingForMemory = true;
+  busy.actions = [{ id: "resource_1", kind: "needs_input", title: "Planning paused for system resources", body: "Memory pressure.", actions: ["Retry collaboration", "Cancel"] }] as typeof busy.actions;
+  service.publish(busy);
+  await expect(page.getByRole("heading", { name: "This continues by itself" })).toBeVisible();
+  await expect(note).toHaveCount(0);
+  // Nothing left but a finished review and one that waits for its person.
+  busy.seq++;
+  Object.assign(busy, { waitingForMemory: undefined, actions: [], state: "cancelled", completedAt: new Date().toISOString() });
+  service.publish(busy);
+  await expect(page.locator(".state-chip")).toHaveText("Cancelled");
+  await expect(note).toHaveCount(0);
+});
+
 /* ---------- run ---------- */
 
 const browser = await chromium.launch();

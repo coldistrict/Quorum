@@ -16,7 +16,7 @@ import { describeError } from "./errors.ts";
 import { ExecutionView, type AdvisorView } from "./execution.tsx";
 import { LegacyBrowser, type LegacyTaskDetail, type LegacyTaskSummary } from "./legacy-tasks.tsx";
 import { RunHeader } from "./run-header.tsx";
-import { mergeRun } from "./runs.ts";
+import { mergeRun, pressureNote, type SystemState } from "./runs.ts";
 import { Sidebar } from "./sidebar.tsx";
 import { THEME_KEY, readTheme, type Theme } from "./theme.ts";
 
@@ -111,11 +111,7 @@ export function App() {
     runId: string;
     destination: string;
   } | null>(null);
-  const [resourceState, setResourceState] = useState<{
-    degraded: boolean;
-    reason: string | null;
-    legacyTasksEnabled: boolean;
-  }>({ degraded: false, reason: null, legacyTasksEnabled: false });
+  const [system, setSystem] = useState<SystemState>({ degraded: false, legacyTasksEnabled: false });
   const [legacyTasks, setLegacyTasks] = useState<LegacyTaskSummary[]>([]);
   const [legacyTask, setLegacyTask] = useState<LegacyTaskDetail | null>(null);
   const [advisorView, setAdvisorView] = useState<AdvisorView | null>(null);
@@ -297,16 +293,16 @@ export function App() {
     // Reads are safe to repeat: renewing reconnects, and that reads again.
     if (await sessionEnded(response) || await sessionEnded(systemResponse)) return renewWindow();
     if (!response.ok || !systemResponse.ok) throw new Error("Unable to load collaboration history.");
-    const [next, system] = await Promise.all([response.json(), systemResponse.json()]);
+    const [next, system]: [RunProjection[], SystemState] = await Promise.all([response.json(), systemResponse.json()]);
     setRuns(current => {
       const latest = new Map(current.map(run => [run.runId, run]));
-      const incoming = new Set((next as RunProjection[]).map(run => run.runId));
-      return [...current.filter(run => !incoming.has(run.runId)), ...(next as RunProjection[]).map(run => {
+      const incoming = new Set(next.map(run => run.runId));
+      return [...current.filter(run => !incoming.has(run.runId)), ...next.map(run => {
         const saved = latest.get(run.runId);
         return saved && saved.seq > run.seq ? saved : run;
       })];
     });
-    setResourceState(system);
+    setSystem(system);
     if (system.legacyTasksEnabled) {
       const legacyResponse = await fetch("/api/legacy-tasks", {
         credentials: "same-origin",
@@ -322,11 +318,11 @@ export function App() {
     setSelectedRunId(
       (current) =>
         current ??
-        (next as RunProjection[]).find((run) => run.runId === draft.current.selectedRunId)?.runId ??
-        (next as RunProjection[]).find((run) => run.planning && run.runId === new URLSearchParams(location.search).get("run"))?.runId ??
-        (next as RunProjection[]).find((run) => run.actions.length > 0)?.runId ??
-        (next as RunProjection[]).find((run) => !run.completedAt)?.runId ??
-        (next as RunProjection[]).find(run => legacyDemo || Boolean(run.planning))?.runId ??
+        next.find((run) => run.runId === draft.current.selectedRunId)?.runId ??
+        next.find((run) => run.planning && run.runId === new URLSearchParams(location.search).get("run"))?.runId ??
+        next.find((run) => run.actions.length > 0)?.runId ??
+        next.find((run) => !run.completedAt)?.runId ??
+        next.find(run => legacyDemo || Boolean(run.planning))?.runId ??
         null,
     );
   }
@@ -362,6 +358,11 @@ export function App() {
         const projection = JSON.parse((event as MessageEvent).data) as RunProjection;
         // Keep history targets steady while background runs stream updates.
         setRuns((current) => mergeRun(current, projection));
+      });
+      // Sent on every change, so a memory warning goes away when it is over.
+      events.addEventListener("system", (event) => {
+        const update = JSON.parse((event as MessageEvent).data) as SystemState;
+        setSystem((current) => ({ ...current, ...update }));
       });
       events.addEventListener("activity", (event) => {
         const entry = JSON.parse((event as MessageEvent).data) as AgentActivityEntry;
@@ -669,6 +670,7 @@ export function App() {
     submitError,
   };
   const selectedStatus = selected ? runStatus(selected) : null;
+  const pressure = pressureNote(system, runs, selected);
 
   return (
     <div class="app">
@@ -712,15 +714,12 @@ export function App() {
               </button>
             </div>
           ) : null}
-          {resourceState.degraded ? (
+          {pressure ? (
             <div class="banner banner-warn" role="status">
               <span class="banner-icon" aria-hidden="true">
-                {Icon.alert({ size: 16 })}
+                {Icon.info({ size: 16 })}
               </span>
-              <p>
-                Degraded mode is active. New heavy work is paused and agents will serialize at the next safe
-                boundary. {resourceState.reason}
-              </p>
+              <p>{pressure}</p>
             </div>
           ) : null}
 
@@ -784,7 +783,7 @@ export function App() {
             </div>
           ) : null}
 
-          {resourceState.legacyTasksEnabled ? (
+          {system.legacyTasksEnabled ? (
             <LegacyBrowser tasks={legacyTasks} selected={legacyTask} onSelect={selectLegacyTask} />
           ) : null}
         </div>
