@@ -28,7 +28,7 @@ npm run build
 npm run app:build
 ```
 
-`node --import tsx tools/build-app.ts --install` puts a copy in `~/Applications` and keeps the Gemini program beside Quorum's own files. Without it, choose the program with **Quorum › Choose Gemini Runtime…** if you want Council reviews. The app is signed for this Mac only and is not notarised.
+`node --import tsx tools/build-app.ts --install` puts a copy in `~/Applications` and keeps the Gemini program beside Quorum's own files. Without it, choose the program with **Quorum › Choose Gemini Runtime…** if you want Council reviews. Quit Quorum first: installing over a running copy is refused. **About Quorum** shows which commit a copy was built from. The app is signed for this Mac only and is not notarised.
 
 **First launch.** If Duet history exists, Quorum asks before touching it. **Back Up and Open** takes a verified backup first. From then on, Duet opens that history for planning reviews on subscription allowance only. **Start Empty** leaves Duet's history alone.
 
@@ -36,7 +36,11 @@ npm run app:build
 
 **Low memory.** When the Mac is short of memory, a review starts no new call. It continues by itself once memory has stayed normal for 30 seconds, waiting longer (up to 5 minutes) if it keeps pausing without getting further. From then on Codex and Claude take turns for the rest of that review, because one at a time needs less memory than both. You can still retry or cancel it. This lasts while Quorum is running; after a quit or restart, press **Retry** or **Resume saved work**.
 
-**Quitting and recovery.** Closing the window keeps reviews running. Quitting during a review asks first; logging out does not. After a crash or a forced stop, Quorum ends any provider process it can prove it started, sends nothing by itself, and offers to resume from the last saved stage. The interrupted call still counts against the review's allowance.
+**While you are elsewhere.** If the window is not in front, macOS notifies you when a review finishes, stops or needs your answer; clicking the notice opens that review. macOS asks for permission at your first review. The Mac does not go to sleep by itself while a review is working, though its screen may and closing the lid still does. A review that is held for memory or waits for you lets it sleep.
+
+**Changing the history folder or the Gemini program.** Both are in the Quorum menu and take effect at once. During a review the choice is saved, and Quorum offers to switch when the review is over.
+
+**Quitting and recovery.** Closing the window keeps reviews running. Quitting during a review asks first; logging out does not. After a crash or a forced stop, Quorum ends any provider process it can prove it started, sends nothing by itself, and offers to resume from the last saved stage. The interrupted calls, at most two, still count against the review's allowance. Logs of the last six starts are in `~/Library/Application Support/Quorum/logs/`.
 
 **Backups and restore.** Backups are in `~/Library/Application Support/Quorum/backups/`. Quit Quorum and Duet, then:
 
