@@ -23,6 +23,7 @@ import { verifyDatabase } from "../packages/service/src/state.ts";
 import { addRun } from "../packages/service/test/state-fixture.ts";
 import { launch, page, productRoot, sandbox, standIns, testApp, type Driven, type Sandbox } from "./desktop-driver.ts";
 import { installApp, runningFrom } from "./install-app.ts";
+import { runningProcesses } from "../packages/service/src/processes.ts";
 
 export type Check = { name: string; run: () => Promise<void> };
 const checks: Check[] = [];
@@ -505,14 +506,26 @@ function recorded(box: Sandbox): number[] {
 const sheetText = async (app: Driven) => JSON.stringify(await app.send("sheet"));
 const slow = { QUORUM_SIMULATE_DELAY_MS: "2500", ...standIns() };
 
-/** Starts a review and waits until a provider stand-in is working on it. */
+/** Provider stand-ins the service has started, whether or not it noted them yet. */
+function startedBy(service: number): number[] {
+  return [...runningProcesses().values()].filter((p) => p.parent === service && p.program.endsWith("/runtime/node")).map((p) => p.pid);
+}
+
+/** Starts a review and waits until every provider stand-in at work is on record. */
 async function startReview(app: Driven, box: Sandbox, goal: string) {
   await app.waitFor(page.ready, "the composer");
   await app.eval(page.typeGoal(goal));
   await app.eval(page.submit);
   await until(async () => (await app.state()).active === 1, "the review to be counted");
-  await until(() => recorded(box).some(alive) && box.dispatches().length > 0, "a provider stand-in");
-  return { helpers: recorded(box), sent: box.dispatches().length };
+  const { servicePID } = await app.state();
+  let helpers: number[] = [];
+  await until(() => {
+    // Two can start at once, and each takes a moment to be written down.
+    helpers = startedBy(servicePID);
+    const known = recorded(box);
+    return helpers.length > 0 && helpers.every((pid) => known.includes(pid)) && box.dispatches().length >= helpers.length;
+  }, "the provider stand-ins");
+  return { helpers, sent: box.dispatches().length };
 }
 /** After an interruption: nothing sent on reopening, nothing left behind. */
 async function assertQuiet(app: Driven, box: Sandbox, goal: string, helpers: number[], sent: number) {
@@ -1129,9 +1142,20 @@ check("M6 an open window with nothing running costs almost nothing", async () =>
   const showing = (goal: string, state: string) => app.waitFor(
     `const run = (await (await fetch('/api/runs')).json()).find(r => r.goal.goal === ${JSON.stringify(goal)});
      return Boolean(run && ${state}) && document.querySelector('.run-header')?.innerText.includes(${JSON.stringify(goal.slice(0, 12))})`, goal);
+  // WebKit draws nothing on a display that is asleep, which would prove nothing.
+  const display = spawn("/usr/bin/caffeinate", ["-du", "-t", "180"], { stdio: "ignore" });
+  /** Something endless costs as much in every period, a passing disturbance does not. */
   const measure = async (what: string) => {
     // Let the page settle: saving the draft, fading in, collecting garbage.
     await pause(6_000);
+    let least = await period(what);
+    for (let i = 1; i < 3 && least.total > 2; i++) {
+      const next = await period(what);
+      if (next.total < least.total) least = next;
+    }
+    return least;
+  };
+  const period = async (what: string) => {
     const { processes, servicePID, windowUncovered, active } = await app.state();
     assert.equal(active, 0);
     assert.ok(windowUncovered, "the window must be on screen: WebKit draws nothing it can hide. Is the display asleep?");
@@ -1161,6 +1185,7 @@ check("M6 an open window with nothing running costs almost nothing", async () =>
     const busy = results.filter((result) => result.total > 2);
     assert.deepEqual(busy, [], "an idle window should use under 2% of one core in all");
   } finally {
+    display.kill();
     await app.quit();
     box.remove();
   }
