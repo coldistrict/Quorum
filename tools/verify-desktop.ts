@@ -530,6 +530,37 @@ async function resume(app: Driven, box: Sandbox, goal: string) {
   assert.ok(keys.length <= 8, `${keys.length} calls for 7 stages`);
 }
 
+check("M6 a review started from the composer has Codex and Claude work at the same time", async () => {
+  const box = sandbox();
+  const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "1500" });
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(page.typeGoal("Both at once"));
+    // The real button, so that what the composer sends is part of the check.
+    await app.eval(`const start = document.querySelector('textarea[name="goal"]').form.querySelector('button[type="submit"]');
+      if (start.disabled) throw new Error('Start is disabled');
+      start.click(); return true`);
+    await app.waitFor(`return document.querySelectorAll('.participant-now').length === 2`, "both providers shown at work");
+    await finished(app, "Both at once");
+    const { degraded } = await app.eval<{ degraded: boolean }>(`return (await fetch('/api/system')).json()`);
+    const calls = box.dispatches().filter((call) => call.key);
+    const alone = calls.filter((call) => !call.during.length).map((call) => call.key);
+    const beside = calls.filter((call) => call.during.length).map((call) => [call.key, ...call.during]);
+    const seen = JSON.stringify({ degraded, alone, beside });
+    assert.equal(calls.length, 7, seen);
+    // Drafts, critiques and final reviews are pairs. The combined draft has one author.
+    assert.equal(beside.length, 3, "each pair overlaps, unless this Mac is short of memory: " + seen);
+    for (const pair of beside) {
+      assert.equal(pair.length, 2, seen);
+      const stage = (key: string) => key.replace(/codex|claude/, "*");
+      assert.equal(stage(pair[0]), stage(pair[1]), "only calls of one stage may overlap: " + seen);
+    }
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
 check("M5 quitting during a review asks; keep running finishes it in the background", async () => {
   const box = sandbox();
   const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "900" });
