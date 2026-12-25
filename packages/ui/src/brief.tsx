@@ -296,8 +296,14 @@ export function Guide() {
         setOpen(true);
       }
     };
+    // A clicked notice opens a review, which this would cover.
+    const hide = () => setOpen(false);
     window.addEventListener("quorum-command", show);
-    return () => window.removeEventListener("quorum-command", show);
+    window.addEventListener("quorum-open-run", hide);
+    return () => {
+      window.removeEventListener("quorum-command", show);
+      window.removeEventListener("quorum-open-run", hide);
+    };
   }, []);
   return (
     <>
@@ -328,7 +334,7 @@ export function Guide() {
               <MessagesSquare size={17} /> Follow the review
             </h3>
             <p>
-              Codex and Claude draft independently. In a challenge round, each checks the other’s work.
+              Codex and Claude draft independently, at the same time. In a challenge round, each checks the other’s work.
               Deep review lets them answer each other’s objections in later rounds. Codex then combines
               the drafts and both models review the result.
             </p>

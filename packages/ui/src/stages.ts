@@ -34,13 +34,25 @@ function challengeRound(key: string) {
   return Number(key.match(/(?:^|\|)cross:(?:codex|claude):(\d+)$/)?.[1] ?? 1);
 }
 
-// A clarification restarts the local round keys. As in the runner, each
-// earlier Codex reply counts as a round started, even if Claude was interrupted.
-function priorRounds(run: RunProjection, context: number) {
-  return run.planning!.steps.filter(s =>
-    s.phase === "cross_review" && s.role === "codex" && Number(s.key.split("|")[0]) < context,
-  ).length;
+/** Who answered each challenge round. Both write at once, so either can be first. */
+function challengeRounds(run: RunProjection): Array<{ context: number; answered: Set<ProviderRole> }> {
+  const rounds = new Map<string, { context: number; answered: Set<ProviderRole> }>();
+  for (const step of run.planning!.steps) {
+    if (step.phase !== "cross_review") continue;
+    const context = Number(step.key.split("|")[0]);
+    const id = `${context}:${challengeRound(step.key)}`;
+    if (!rounds.has(id)) rounds.set(id, { context, answered: new Set() });
+    rounds.get(id)!.answered.add(step.role);
+  }
+  return [...rounds.values()];
 }
+export const completedRounds = (run: RunProjection) =>
+  challengeRounds(run).filter(({ answered }) => answered.size === ROLES.length).length;
+
+// A clarification restarts the local round keys. As in the runner, a round
+// that either provider answered was started, even if the other was interrupted.
+const priorRounds = (run: RunProjection, before: number) =>
+  challengeRounds(run).filter(({ context }) => context < before).length;
 
 export function challengeLabel(run: RunProjection, key: string) {
   if (run.goal?.planningProfile !== "deep") return PHASE_NAME.cross_review!;

@@ -1,11 +1,11 @@
 import { appName } from "./desktop.ts";
 import { Copy, Check, FileText } from "lucide-preact";
-import { assessConditions, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { assessConditions, planningElapsedMs, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { memo } from "./render.tsx";
-import { ROLES, challengeLabel, planningStages, type StageStatus } from "./stages.ts";
-import { councilLabel, Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo } from "./ui.tsx";
+import { ROLES, challengeLabel, completedRounds, planningStages, type StageStatus } from "./stages.ts";
+import { councilLabel, Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo, seconds } from "./ui.tsx";
 
 // Other packages' tests read the stages from here.
 export { planningStages };
@@ -272,7 +272,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
   const [revisionNumber, setRevisionNumber] = useState<number | null>(null);
   const current = p.documents.at(-1);
   const { stages, running, now } = planningStages(run);
-  const completedRounds = p.steps.filter(s => s.phase === "cross_review" && s.role === "claude").length;
+  const rounds = completedRounds(run);
   const revisions = Math.max(0, p.documents.length - 1);
   const active = stages.find(stage => stage.status === "active");
   const latestChallenge = stages.findLast(stage => stage.key.startsWith("cross"));
@@ -297,7 +297,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
   const noResponse = usage.filter(s => s.responseReceived === false).length;
   const attempts = Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
   const total = usage.reduce((n, s) => n + s.usage.input + s.usage.cachedInput + s.usage.output, 0);
-  const seconds = Math.round(usage.reduce((n, s) => n + s.durationMs, 0) / 1000);
+  const worked = seconds(planningElapsedMs(p));
   const resultLabel =
     historical
       ? "Earlier revision"
@@ -377,7 +377,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
           {!historical && !run.council && council}
           {!historical && (p.debateStop || p.revisionStop) && (
             <div class="review-outcome">
-              <strong>{completedRounds} challenge {completedRounds === 1 ? "round" : "rounds"} · {revisions} {revisions === 1 ? "revision" : "revisions"}</strong>
+              <strong>{rounds} challenge {rounds === 1 ? "round" : "rounds"} · {revisions} {revisions === 1 ? "revision" : "revisions"}</strong>
               {p.debateStop && <p>{p.debateStop}</p>}
               {p.revisionStop && <p>{p.revisionStop}</p>}
             </div>
@@ -563,13 +563,13 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
       {!run.council && <Folded class="card disclosure" summary={<>
           <span class="disclosure-title">Messages, provider activity, usage, and diagnostics</span>
           <span class="disclosure-hint">
-            {attempts} attempt{attempts === 1 ? "" : "s"} · {total.toLocaleString()} reported tokens · {seconds}s
+            {attempts} attempt{attempts === 1 ? "" : "s"} · {total.toLocaleString()} reported tokens · {worked}
           </span>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 16 })}</span>
         </>}>
         {() => <div class="disclosure-body">
           <p>
-            {appName} recorded {seconds} seconds of work and {total.toLocaleString()} input, cached input and output
+            {appName} recorded {worked} of work and {total.toLocaleString()} input, cached input and output
             tokens. Output includes reported reasoning tokens.
             {noResponse > 0 && <strong> {noResponse} {noResponse === 1 ? "attempt ended" : "attempts ended"} without a response.</strong>}
           </p>

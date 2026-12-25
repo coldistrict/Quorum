@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { chromium, expect } from '@playwright/test';
 import type { PlanningDocument, PlanningReview } from '@collab/contracts';
 import { createCollabServer } from '../packages/service/src/server.ts';
+import type { PlanningCall } from '../packages/service/src/planning-runner.ts';
 import { fixturePort } from '../packages/service/test/planning-fixture.ts';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'duet-debate-browser-')));
@@ -28,6 +29,11 @@ const extraHigh = {
   codex: { model: 'gpt-6.3-astra', effort: 'xhigh' },
   claude: { model: 'claude-opus-5-6', effort: 'xhigh' },
 };
+// Both proposals are held until both have been asked for, as the page must show.
+let showDrafts!: () => void;
+const bothAsked = new Promise<void>(resolve => { showDrafts = resolve; });
+const inFlight = new Set<string>();
+const together: string[] = [];
 let disagree = false;
 const app = createCollabServer({
   // The review must not pause because this Mac happens to be busy.
@@ -38,9 +44,8 @@ const app = createCollabServer({
     codexBinary: '/unused',
     portFactory: () => {
       const port = fixturePort({ reject: !disagree, disagree });
-      return {
-        ...port,
-        async call(input) {
+      const answer = async (input: PlanningCall) => {
+          if (input.phase === 'proposal' && !disagree) await bothAsked;
           if (input.key === '0|cross:claude:2') await roundTwo;
           if (input.phase === 'revision') await revision;
           const reply = await port.call(input);
@@ -64,6 +69,13 @@ const app = createCollabServer({
           const settings = extraHigh[input.role];
           const reported = input.role === "claude" ? settings : { model: settings.model };
           return disagree ? reply : { ...reply, identity: { ...settings, reported } };
+      };
+      return {
+        ...port,
+        async call(input) {
+          inFlight.add(input.role);
+          if (inFlight.size === 2) together.push(input.phase);
+          try { return await answer(input); } finally { inFlight.delete(input.role); }
         },
       };
     },
@@ -139,6 +151,12 @@ try {
   }
   await expect(page.locator('.limits-summary')).toContainText('30 calls each · 60 combined · 120 min');
   await start.click();
+  // Started with the real button: a goal that asks for turns would show one.
+  await expect(page.locator('.live-note strong')).toHaveText('Codex and Claude are writing independent drafts');
+  await expect(page.locator('.call-log .running')).toHaveCount(2);
+  await expect(page.locator('.participant .timer')).toHaveCount(2);
+  assert.deepEqual([...inFlight].sort(), ['claude', 'codex']);
+  showDrafts();
   await expect(page.locator('.live-note')).toContainText('Claude is answering objections in challenge round 2');
   await expect(page.locator('.call-log .running')).toContainText('Challenge round 2');
   await expect(page.locator('.phase-progress > .active')).toContainText('Challenge round 2');
@@ -178,6 +196,9 @@ try {
   const run = app.store.projection(app.store.listRunIds()[0]!);
   assert.deepEqual(run.goal!.planningModels, extraHigh);
   assert.equal(run.goal!.planningProfile, 'deep');
+  assert.equal(run.goal!.resourceMode, 'automatic');
+  // Drafts, two challenge rounds and two pairs of final reviews.
+  assert.deepEqual(together, ['proposal', 'cross_review', 'cross_review', 'review', 'review']);
   assert.equal(run.goal!.autoCouncil, undefined);
   assert.equal(run.goal!.usefulWorkBudget.perProvider, 30);
   assert.equal(run.goal!.usefulWorkBudget.combined, 60);
@@ -245,6 +266,7 @@ try {
   assert.deepEqual(errors, []);
   console.log('Debate browser fixtures passed. No live model calls.');
 } finally {
+  showDrafts();
   resume();
   publishRevision();
   await browser.close();

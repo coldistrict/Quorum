@@ -204,7 +204,9 @@ export function RunHeader({
                   ? "auto workspace-write"
                   : "workspace-write"}
             </span>
-            <span class="chip chip-muted">Resources: {run.goal?.resourceMode ?? "automatic"}</span>
+            <span class="chip chip-muted">{!run.planning ? `Resources: ${run.goal?.resourceMode ?? "automatic"}`
+              : run.goal?.resourceMode === "serialized" ? "Codex and Claude take turns"
+              : "Codex and Claude work at the same time when memory allows"}</span>
             {run.goal?.stopConditions?.maxDurationMinutes ? (
               <span class="chip chip-muted">Stop: {run.goal.stopConditions.maxDurationMinutes} min</span>
             ) : null}
