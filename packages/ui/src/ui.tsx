@@ -1,5 +1,6 @@
 import { CodeXml, Asterisk } from "lucide-preact";
 import type { ComponentChildren } from "preact";
+import { useClock } from "./clock.ts";
 import { councilStatus, COMPOSER_CLAUDE_MODEL, type CouncilProjection, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
 
 /** Shared presentational primitives. Nothing here talks to the network. */
@@ -98,6 +99,11 @@ export function runStatus(run: RunProjection): { label: string; tone: Tone } {
   return { label: "Working", tone: "working" };
 }
 
+/** "5 min ago", kept current without rendering anything around it. */
+export function RelativeTime({ at }: { at: string | null | undefined }) {
+  return <>{useClock(() => relativeTime(at, Date.now()), 30_000)}</>;
+}
+
 export function relativeTime(iso: string | null | undefined, now: number): string {
   if (!iso) return "";
   const then = new Date(iso).getTime();
@@ -115,7 +121,18 @@ export function relativeTime(iso: string | null | undefined, now: number): strin
 }
 
 export function formatClock(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+export function seconds(ms: number): string {
+  if (ms > 0 && ms < 1000) return "<1s";
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+
+/** How long a running call has taken so far. */
+export function Timer({ start }: { start: string | number }) {
+  return <span class="timer">{useClock(() => seconds(Date.now() - new Date(start).getTime()), 1000)}</span>;
 }
 
 export function humanize(value: string): string {

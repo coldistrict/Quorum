@@ -30,6 +30,8 @@ writeFileSync(
 const attachmentPath = join(directory, "ui-attachment.txt");
 writeFileSync(attachmentPath, "UI attachment fixture\n", { mode: 0o600 });
 let app = createCollabServer({
+  // The review must not pause because this Mac happens to be busy.
+  memoryPressure: async () => "green",
   stateFile: join(directory, "events.sqlite"),
   uiDirectory,
   legacyTasksRoot: legacyRoot,
@@ -247,6 +249,8 @@ try {
   const restartPort = address.port;
   await app.close();
   app = createCollabServer({
+    // The review must not pause because this Mac happens to be busy.
+    memoryPressure: async () => "green",
     stateFile: join(directory, "events.sqlite"),
     uiDirectory,
     legacyTasksRoot: legacyRoot,

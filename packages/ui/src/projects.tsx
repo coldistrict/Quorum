@@ -1,5 +1,5 @@
 import type { RunProjection } from "@collab/contracts";
-import { useMemo, useState } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
 import {
   Check,
   ChevronDown,
@@ -13,7 +13,9 @@ import {
   Search,
   X,
 } from "lucide-preact";
-import { firstLine, relativeTime, runStatus } from "./ui.tsx";
+import { memo, useStable } from "./render.tsx";
+import { planningStages } from "./stages.ts";
+import { PROVIDER_NAME, RelativeTime, firstLine, runStatus } from "./ui.tsx";
 
 export function projectLabel(path: string) {
   return path.split("/").filter(Boolean).at(-1) || "/";
@@ -32,10 +34,35 @@ const spaced = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
  * A brief keeps its line breaks, but the search box cannot hold them. Typing
  * turns a break into a space, while some pastes drop it, so accept both.
  */
+function searchable(value: string | undefined | null | false): string[] {
+  if (!value) return [];
+  const plain = spaced(value);
+  return /[\r\n]/.test(value) ? [plain, value.replace(/[\r\n]+/g, "").toLowerCase()] : [plain];
+}
 export function matchesSearch(value: string | undefined | null | false, search: string): boolean {
-  if (!value) return false;
   const query = spaced(search);
-  return spaced(value).includes(query) || value.replace(/[\r\n]+/g, "").toLowerCase().includes(query);
+  return searchable(value).some((text) => text.includes(query));
+}
+
+// Briefs can be long. A saved review never changes in place, so its text is
+// prepared once rather than for every review on every key.
+const searchTexts = new WeakMap<RunProjection, string[]>();
+function searchText(run: RunProjection): string[] {
+  let texts = searchTexts.get(run);
+  if (!texts) {
+    texts = [
+      projectName(run),
+      run.council && "Council Gemini critique",
+      hasGeminiSession(run) && "Antigravity",
+      run.council?.packets.critique?.model,
+      run.council?.packets.final?.model,
+      run.goal?.goal,
+      run.goal?.workspace,
+      run.planning?.documents.at(-1)?.title,
+    ].flatMap(searchable);
+    searchTexts.set(run, texts);
+  }
+  return texts;
 }
 
 export function byProject(runs: RunProjection[]) {
@@ -72,6 +99,95 @@ function hasGeminiSession(run: RunProjection) {
   return run.council?.attempts.some((attempt) => attempt.role === "gemini");
 }
 
+/** Who is working on what, such as "Codex · Combined draft". */
+function workingLabel(run: RunProjection): string | undefined {
+  if (!run.planning || run.council) return undefined;
+  const [first, second] = planningStages(run).running;
+  return first && `${second ? "Both" : PROVIDER_NAME[first.role]} · ${first.stage}`;
+}
+
+const Task = memo(function Task({ run, selected, gemini, onSelect }: {
+  run: RunProjection;
+  selected: boolean;
+  /** Shown under "Gemini history", where the critique matters more than the task. */
+  gemini: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const status = runStatus(run);
+  return (
+    <li>
+      <button
+        type="button"
+        class={selected ? "run-item run-item-selected" : "run-item"}
+        aria-current={selected ? "true" : undefined}
+        title={run.goal?.goal}
+        onClick={() => onSelect(run.runId)}
+      >
+        <span class="run-item-body">
+          {gemini && <span class="gemini-history-label">
+            {run.council?.attempts.some(a => a.stage === "final") ? "Critique & final check" : "Critique"}
+            {" · "}{new Date(run.goal!.createdAt).toLocaleDateString()}
+          </span>}
+          <span class="run-item-goal">
+            {firstLine(run.goal?.goal ?? "") || run.runId}
+          </span>
+          {run.council && <small class="run-item-council">
+            {!gemini && "Council · "}
+            v{run.planning!.documents[0]!.number} · Both approved · {run.goal?.completionEvidence.length ? "Requirements met" : "No requirements"}
+          </small>}
+          <span class="run-item-meta">
+            <span class={`run-item-status tone-${status.tone}`}>
+              {run.actions.length > 0 && !run.waitingForMemory ? (
+                <CircleHelp size={12} />
+              ) : (
+                <span class="status-dot" aria-hidden="true" />
+              )}
+              <span class="run-item-label">{status.tone === "working" ? workingLabel(run) ?? status.label : status.label}</span>
+            </span>
+            <RelativeTime at={run.goal?.createdAt} />
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+});
+
+const Project = memo(function Project({ id, runs, open, selectedId, gemini, onToggle, onSelect }: {
+  id: string;
+  runs: RunProjection[];
+  open: boolean;
+  selectedId: string | null;
+  gemini: boolean;
+  onToggle: (id: string, open: boolean) => void;
+  onSelect: (id: string) => void;
+}) {
+  const name = projectName(runs[0]!);
+  return (
+    <div class="project-group">
+      <button
+        type="button"
+        class="project-row"
+        aria-label={`Toggle project ${name.replace(/[.!?]$/, "")}`}
+        title={id}
+        aria-expanded={open}
+        onClick={() => onToggle(id, !open)}
+      >
+        {open ? <FolderOpen size={17} /> : <Folder size={17} />}
+        <span>{name}</span>
+        {runs.length > 1 && <small>{runs.length}</small>}
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
+      {open && (
+        <ol>
+          {runs.map((run) => (
+            <Task key={run.runId} run={run} selected={run.runId === selectedId} gemini={gemini} onSelect={onSelect} />
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+});
+
 /** Up and Down step through the listed tasks, as in other Mac sidebars. */
 function moveBetweenTasks(event: KeyboardEvent) {
   if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || event.metaKey || event.altKey) return;
@@ -87,12 +203,10 @@ export function ProjectHistory({
   runs,
   selectedId,
   onSelect,
-  now,
 }: {
   runs: RunProjection[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  now: number;
 }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "gemini">("all");
@@ -103,25 +217,29 @@ export function ProjectHistory({
   const attention = (run:RunProjection) => !run.waitingForMemory &&
     (run.actions.length > 0 || Boolean(run.council && run.state === "waiting_user"));
   const needsInput = runs.filter(attention).length;
+  const toggle = useStable((id: string, open: boolean) => {
+    const updated = new Set(collapsed);
+    if (open) updated.delete(id);
+    else updated.add(id);
+    setCollapsed(updated);
+    setSearch("");
+  });
+  const lastGroups = useRef<RunProjection[][]>([]);
   const groups = useMemo(() => {
-    const query = search.trim();
-    return byProject(
+    const query = spaced(search);
+    const found = byProject(
       runs.filter(
         (run) =>
           (!inbox || attention(run)) && (!gemini || hasGeminiSession(run)) &&
-          (!query ||
-            [
-              projectName(run),
-              run.council && "Council Gemini critique",
-              hasGeminiSession(run) ? "Antigravity" : undefined,
-              run.council?.packets.critique?.model,
-              run.council?.packets.final?.model,
-              run.goal?.goal,
-              run.goal?.workspace,
-              run.planning?.documents.at(-1)?.title,
-            ].some((value) => matchesSearch(value, query))),
+          (!query || searchText(run).some((text) => text.includes(query))),
       ),
     );
+    // A project whose reviews are all unchanged keeps its list, and so its rows.
+    const known = new Map(lastGroups.current.map((group) => [group[0]!.runId, group]));
+    return lastGroups.current = found.map((group) => {
+      const before = known.get(group[0]!.runId);
+      return before?.length === group.length && group.every((run, i) => run === before[i]) ? before : group;
+    });
   }, [runs, search, inbox, gemini]);
   return (
     <>
@@ -131,7 +249,7 @@ export function ProjectHistory({
           <input
             type="search"
             aria-label="Search projects and tasks"
-            placeholder="Search projects and tasks"
+            placeholder="Search"
             value={search}
             onInput={(event) => setSearch(event.currentTarget.value)}
             onKeyDown={(event) => {
@@ -154,7 +272,7 @@ export function ProjectHistory({
           )}
         </div>
         <button type="button" class="inbox-link" aria-pressed={inbox} onClick={() => setFilter(inbox ? "all" : "attention")}>
-          <Inbox size={17} /> Needs attention <span>{needsInput}</span>
+          <Inbox size={17} /> Needs attention {needsInput > 0 && <span>{needsInput}</span>}
         </button>
         {(geminiReviews > 0 || gemini) && (
           <button type="button" class="inbox-link" aria-pressed={gemini}
@@ -194,82 +312,11 @@ export function ProjectHistory({
           </div>
         )}
         {groups.map((group) => {
-          const first = group[0]!;
-          const id = first.goal?.workspace || first.runId;
-          const open = !collapsed.has(id) || Boolean(search.trim());
+          const id = group[0]!.goal?.workspace || group[0]!.runId;
           return (
-            <div key={id} class="project-group">
-              <button
-                type="button"
-                class="project-row"
-                aria-label={`Toggle project ${projectName(first).replace(/[.!?]$/, "")}`}
-                title={id}
-                aria-expanded={open}
-                onClick={() => {
-                  const updated = new Set(collapsed);
-                  if (open) updated.add(id);
-                  else updated.delete(id);
-                  setCollapsed(updated);
-                  setSearch("");
-                }}
-              >
-                {open ? <FolderOpen size={17} /> : <Folder size={17} />}
-                <span>{projectName(first)}</span>
-                {group.length > 1 && <small>{group.length}</small>}
-                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
-              {open && (
-                <ol>
-                  {group.map((run) => {
-                    const status = runStatus(run);
-                    const selected = run.runId === selectedId;
-                    const active = !run.completedAt && !run.actions.length && status.tone === "working";
-                    const current =
-                      active &&
-                      (["codex", "claude"] as const).find((role) => run.workers[role].state === "working");
-                    const calls = run.budgets.provider.codex.consumed + run.budgets.provider.claude.consumed;
-                    return (
-                      <li key={run.runId}>
-                        <button
-                          type="button"
-                          class={selected ? "run-item run-item-selected" : "run-item"}
-                          aria-current={selected ? "true" : undefined}
-                          title={run.goal?.goal}
-                          onClick={() => onSelect(run.runId)}
-                        >
-                          <span class="run-item-body">
-                            {gemini && <span class="gemini-history-label">
-                              {run.council?.attempts.some(a => a.stage === "final") ? "Critique & final check" : "Critique"}
-                              {" · "}{new Date(run.goal!.createdAt).toLocaleDateString()}
-                            </span>}
-                            <span class="run-item-goal">
-                              {firstLine(run.goal?.goal ?? "") || run.runId}
-                            </span>
-                            {run.council && <small class="run-item-council">
-                              {!gemini && "Council · "}
-                              v{run.planning!.documents[0]!.number} · Both approved · {run.goal?.completionEvidence.length ? "Requirements met" : "No requirements"}
-                            </small>}
-                            <span class="run-item-meta">
-                              <span class={`run-item-status tone-${status.tone}`}>
-                                {run.actions.length > 0 && !run.waitingForMemory ? (
-                                  <CircleHelp size={12} />
-                                ) : (
-                                  <span class="status-dot" aria-hidden="true" />
-                                )}
-                                {current && run.planning
-                                  ? `${current === "codex" ? "Codex" : "Claude"} · Call ${calls}`
-                                  : status.label}
-                              </span>
-                              {relativeTime(run.goal?.createdAt, now)}
-                            </span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </div>
+            <Project key={id} id={id} runs={group} open={!collapsed.has(id) || Boolean(search.trim())}
+              selectedId={group.some((run) => run.runId === selectedId) ? selectedId : null}
+              gemini={gemini} onToggle={toggle} onSelect={onSelect} />
           );
         })}
       </div>

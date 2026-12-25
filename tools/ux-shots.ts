@@ -9,10 +9,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
-import { chromium, expect, type Page } from "@playwright/test";
+import { chromium } from "@playwright/test";
 import { createCollabServer } from "../packages/service/src/server.ts";
 import { fixturePort } from "../packages/service/test/planning-fixture.ts";
 import { councilFixture, fakeCritic } from "../packages/service/test/council-fixture.ts";
+import { mockService } from "../packages/ui/test/mock-service.ts";
+import { bothDrafting, finishedRun, waitingRun } from "../packages/ui/test/projections.ts";
 
 const out = resolve(process.argv[2] ?? "artifacts/ux-shots");
 mkdirSync(out, { recursive: true });
@@ -47,6 +49,7 @@ const app = createCollabServer({
   },
 });
 const address = await app.listen();
+const held = await mockService({ runs: [bothDrafting(), finishedRun("run_done"), waitingRun()] });
 const browser = await chromium.launch();
 const problems: string[] = [];
 const errors: string[] = [];
@@ -162,6 +165,29 @@ try {
   await page.getByRole("button", { name: /How .* works/ }).click();
   await shot("19-guide");
   await page.keyboard.press("Escape");
+
+  // States that pass too quickly in the real service to be photographed.
+  held.state.uiState = { selectedRunId: "run_both" };
+  await page.goto(held.launchUrl);
+  await page.getByText("Codex and Claude are writing", { exact: false }).first().waitFor();
+  await shot("20-both-working", { schemes: ["light", "dark"] });
+  await size(720, 520);
+  await top();
+  await shot("20-both-working-min", { full: true });
+  await size(1180, 820);
+  held.send("system", { ...held.state.system, degraded: true, serializeAgents: true, admitHeavyWork: false,
+    lastSample: { rssBytes: 1, memoryPressure: "red", eventLoopLagMs: 0 } });
+  await page.locator(".banner-warn").waitFor();
+  await shot("21-low-memory");
+  held.send("system", held.state.system);
+  await page.locator(".run-item").nth(1).click();
+  await page.locator(".call-log button").first().click();
+  await shot("22-contribution");
+  await page.keyboard.press("Escape");
+  held.state.streams = false;
+  held.drop();
+  await page.getByText(/Reconnecting to the local service/).waitFor();
+  await shot("23-connection-lost", { schemes: ["light", "dark"] });
 } catch (error) {
   console.error(app.store.listRunIds().map((id) => {
     const run = app.store.projection(id);
@@ -171,6 +197,7 @@ try {
   throw error;
 } finally {
   await browser.close();
+  await held.close();
   await app.close();
   rmSync(root, { recursive: true, force: true });
 }

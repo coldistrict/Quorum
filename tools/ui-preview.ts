@@ -8,6 +8,8 @@ import { fixturePort } from "../packages/service/test/planning-fixture.ts";
 
 const root = mkdtempSync(join(tmpdir(), "collab-ui-preview-"));
 const app = createCollabServer({
+  // The review must not pause because this Mac happens to be busy.
+  memoryPressure: async () => "green",
   stateFile: join(root, "events.sqlite"),
   uiDirectory: resolve("packages/ui/dist"),
   directoryPicker: async () => root,

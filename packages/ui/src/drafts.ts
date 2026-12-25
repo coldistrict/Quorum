@@ -46,11 +46,84 @@ export function applyFields(form: HTMLFormElement, fields: Record<string, string
   }, 0);
 }
 
-export async function loadSavedState(): Promise<SavedState> {
+async function loadSavedState(): Promise<SavedState | null> {
   try {
     const response = await fetch("/api/ui-state", { credentials: "same-origin" });
-    return response.ok ? await response.json() : {};
+    return response.ok ? await response.json() : null;
   } catch {
-    return {};
+    return null;
+  }
+}
+
+/**
+ * Keeps the unsent brief safe. A change is on disk within 300 ms even while
+ * the typing goes on, and one save never overtakes another.
+ */
+export class DraftKeeper {
+  state: SavedState = {};
+  /** Nothing is saved before the last draft has been read, or it would be lost. */
+  loaded = false;
+  private unsaved = false;
+  private sending = false;
+  private again = false;
+  private warned = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly send: (state: SavedState) => Promise<Response>,
+    private readonly onTooLong: () => void,
+  ) {}
+
+  /** Reads the saved draft, without replacing what was typed in the meantime. */
+  async restore(): Promise<SavedState | null> {
+    const saved = await loadSavedState();
+    if (!saved) return null;
+    // The theme only has its default so far, which is no choice.
+    const typed = Object.fromEntries(Object.entries(this.state).filter(([key, value]) => value && key !== "theme"));
+    // A project belongs to its brief, so take the saved pair or neither.
+    this.state = typed.workspace || typed.projectRunId
+      ? { ...saved, workspace: "", projectRunId: "", ...typed }
+      : { ...saved, ...typed };
+    this.loaded = true;
+    return this.state;
+  }
+
+  change(part: SavedState): void {
+    Object.assign(this.state, part);
+    if (!this.loaded) return;
+    this.unsaved = true;
+    // Not restarted by the next change, so typing on cannot put it off.
+    this.timer ??= setTimeout(() => void this.flush(), 300);
+  }
+
+  async flush(): Promise<void> {
+    if (!this.unsaved) return;
+    if (this.sending) {
+      this.again = true;
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.unsaved = this.again = false;
+    this.sending = true;
+    let failed = false;
+    try {
+      // Choices are kept with an unsent brief; without one the defaults return.
+      const response = await this.send(this.state.goal?.trim() ? this.state : { ...this.state, fields: {} });
+      const refused = !response.ok && String((await response.json().catch(() => null))?.error);
+      if (refused === "REQUEST_TOO_LARGE" && !this.warned) this.onTooLong();
+      if (refused !== "REQUEST_TOO_LARGE") failed = Boolean(refused);
+      this.warned = refused === "REQUEST_TOO_LARGE";
+    } catch {
+      failed = true;
+    } finally {
+      this.sending = false;
+    }
+    // The last words of a brief have no next change to bring them along.
+    if (failed) {
+      this.unsaved = true;
+      this.timer ??= setTimeout(() => void this.flush(), 3000);
+    }
+    else if (this.again) void this.flush();
   }
 }

@@ -8,7 +8,7 @@ import { createCollabServer } from '../packages/service/src/server.ts';
 import { fixturePort } from '../packages/service/test/planning-fixture.ts';
 const evidence=resolve('artifacts/planning-2026-09-04/browser');mkdirSync(evidence,{recursive:true});
 const root=mkdtempSync(join(tmpdir(),'planning-browser-'));
-const options={stateFile:join(root,'test.sqlite'),uiDirectory:resolve('packages/ui/dist'),planning:{codexBinary:'/unused',portFactory:()=>fixturePort({clarify:true,reject:true})}};
+const options={memoryPressure:async()=>'green' as const,stateFile:join(root,'test.sqlite'),uiDirectory:resolve('packages/ui/dist'),planning:{codexBinary:'/unused',portFactory:()=>fixturePort({clarify:true,reject:true})}};
 let app=createCollabServer(options);let address=await app.listen();
 const browser=await chromium.launch({headless:true});
 try {

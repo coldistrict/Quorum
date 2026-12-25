@@ -1,90 +1,17 @@
-import { appName } from "./desktop.ts";
-import { useEffect, useRef, useState } from "preact/hooks";
-import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
-import { getPlanningLimits, type PlanningCallIdentity, type PlanningProjection, type ProviderRole, type RunProjection } from "@collab/contracts";
-import { Markdown, PhaseTimeline, challengeLabel, planningStages } from "./planning-view.tsx";
-import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, humanize, modelLabel, planningModelInfo } from "./ui.tsx";
-
-type Step = PlanningProjection["steps"][number];
-const roles: ProviderRole[] = ["codex", "claude"];
-export const phases: Record<string, string> = {
-  proposal: "Independent draft",
-  cross_review: "Cross-review",
-  synthesis: "Combined draft",
-  review: "Final review",
-  revision: "Revision",
-};
+import { useState } from "preact/hooks";
+import { Activity, ArrowUpRight, ChevronRight, CirclePause } from "lucide-preact";
+import { getPlanningLimits, type PlanningCallIdentity, type PlanningReview, type RunProjection } from "@collab/contracts";
+import { callHistory, type Step } from "./history.ts";
+import { Markdown, PhaseTimeline, VERDICT } from "./planning-view.tsx";
+import { Sheet } from "./sheet.tsx";
+import { PHASE_NAME, ROLES, challengeLabel, planningStages, stillFinishing } from "./stages.ts";
+import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, modelLabel, planningModelInfo, seconds, Timer } from "./ui.tsx";
 
 function callLabel(run: RunProjection, step: Step) {
   if (step.phase === "cross_review") return challengeLabel(run, step.key);
-  const label = phases[step.phase] || (step.output as { title: string }).title;
+  const label = PHASE_NAME[step.phase] || (step.output as { title: string }).title;
   const revision = step.key.match(/(?:document|review):(\d+)/)?.[1];
   return revision && run.planning!.documents.length > 1 ? `${label} · v${revision}` : label;
-}
-
-// A retry has the same logical key as its failed attempt. Pair events in
-// recorded order so each row opens its own model session and duration.
-export function callHistory(steps: Step[], attempts: PlanningProjection["attempts"] = []) {
-  const repaired = new Set(attempts.flatMap(a => a.repairOf ? [a.repairOf] : []));
-  const calls: { step: Step; identity: Step | undefined; time: number }[] = [];
-  let identity: Step | undefined;
-  let pending: (typeof calls)[number] | undefined;
-  for (const step of steps) {
-    if (step.phase === "model_identity") identity = step;
-    if (step.phase === "usage") {
-      if (identity && (identity.role !== step.role || identity.attemptId !== step.attemptId)) identity = undefined;
-      const received = step.responseReceived ?? (step.usageComplete || !!identity);
-      const title = received ? "Response received" : "No response recorded";
-      pending = {
-        step: { ...step, output: { title, body: received
-          ? "See the questions and diagnostics for this call."
-          : `${appName} has no saved response for this attempt. Usage may be incomplete.` } },
-        identity,
-        time: step.durationMs,
-      };
-      calls.push(pending);
-      identity = undefined;
-    } else if (phases[step.phase] || step.phase === "output_rejected") {
-      const code = (step.output as { code?: string } | null)?.code;
-      const reason =
-        code === "REVIEW_REJECTION_REQUIRES_SPECIFIC_ISSUE"
-          ? "The reviewer asked for a revision without naming a material problem."
-          : "The response failed validation. " +
-            humanize(String(code ?? "").toLowerCase());
-      const correction = step.attemptId && repaired.has(step.attemptId);
-      const entry =
-        step.phase === "output_rejected"
-          ? {
-              ...step,
-              output: { title: "Response rejected", body: reason + (correction ? ` ${appName} started a correction.` : "") },
-            }
-          : step;
-      if (pending && pending.step.role === step.role && pending.step.attemptId === step.attemptId) pending.step = entry;
-      else calls.push({ step: entry, identity, time: step.durationMs });
-      pending = undefined;
-      identity = undefined;
-    }
-  }
-  return calls.reverse();
-}
-
-function seconds(ms: number) {
-  if (ms > 0 && ms < 1000) return "<1s";
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
-}
-
-function Timer({ start }: { start: string }) {
-  const [time, setTime] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setTime(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <span class="timer">
-      <Clock3 size={13} /> {seconds(time - Date.parse(start))}
-    </span>
-  );
 }
 
 function Contribution({
@@ -100,49 +27,32 @@ function Contribution({
   close: () => void;
   open: (step: Step) => Promise<string>;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const output = step.output as {
     title?: string;
     body?: string;
     rationale?: string;
-    verdict?: string;
+    verdict?: PlanningReview["verdict"];
     objections?: { issue: string; correction: string }[];
   };
   const model = identity?.output as PlanningCallIdentity | undefined;
   const [request, setRequest] = useState("");
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   return (
-    <dialog
-      class="composer-dialog contribution"
-      ref={ref}
-      aria-labelledby="contribution-title"
+    <Sheet
+      open
       onClose={close}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) e.currentTarget.close();
-      }}
-    >
-      <div class="dialog-panel">
-        <div class="dialog-head">
-          <div>
-            <p class="contributor">
-              <ProviderMark role={step.role} />
-              {PROVIDER_NAME[step.role]} · {label}
-            </p>
-            <h2 id="contribution-title">{output.title || humanize(output.verdict || "Review")}</h2>
-          </div>
-          <button
-            type="button"
-            class="btn btn-icon"
-            aria-label="Close contribution"
-            onClick={() => ref.current?.close()}
-          >
-            <X size={16} />
-          </button>
+      class="contribution"
+      labelledBy="contribution-title"
+      closeLabel="Close contribution"
+      heading={
+        <div>
+          <p class="contributor">
+            <ProviderMark role={step.role} />
+            {PROVIDER_NAME[step.role]} · {label}
+          </p>
+          <h2 id="contribution-title">{output.title || (output.verdict ? VERDICT[output.verdict].label : "Review")}</h2>
         </div>
+      }
+    >
         <Markdown text={output.body || output.rationale || ""} />
         {output.objections?.map((o) => (
           <div class="objection-fix">
@@ -177,8 +87,7 @@ function Contribution({
             </small>
           </div>
         )}
-      </div>
-    </dialog>
+    </Sheet>
   );
 }
 
@@ -193,21 +102,23 @@ export function ActivityRail({
 }) {
   const p = run.planning!;
   const [choice, setChoice] = useState<string | null>(null);
-  const { stages, now } = planningStages(run);
-  const activeStage = stages.find(stage => stage.status === "active");
-  const active = activeStage?.items.find(item => item.status === "active")?.role;
-  const next = stages
-    .flatMap((stage) => stage.items.map((item) => ({ ...item, stage })))
-    .find((item) => item.status === "pending");
-  const decidingRound = run.goal?.planningProfile === "deep" && next?.stage.key === "synthesis" && !p.debateStop;
-  const calls = roles.reduce((s, role) => s + run.budgets.provider[role].consumed, 0);
+  const { stages, running, now } = planningStages(run);
+  const next = stages.find((stage) => stage.items.some((item) => item.status === "pending"));
+  // A stage nobody has started belongs to both; otherwise one provider is left.
+  const nextRole = next && next.items.length > 1 && next.status !== "pending"
+    ? next.items.find((item) => item.status === "pending")!.role : undefined;
+  // Deep review may add another round first, so what comes next is not known.
+  const undecided = run.goal?.planningProfile === "deep" && next?.key === "synthesis" && !p.debateStop;
+  const calls = ROLES.reduce((s, role) => s + run.budgets.provider[role].consumed, 0);
   const combined = run.goal?.usefulWorkBudget.combined ?? getPlanningLimits(run.goal?.planningProfile).maxCalls;
   const usage = p.steps.filter((s) => s.phase === "usage");
   const elapsed = usage.reduce((s, entry) => s + entry.durationMs, 0);
   const entries = callHistory(p.steps, p.attempts);
-  const current = entries.find((row) => row.step.key === choice);
+  const current = entries.find((row) => row.id === choice);
   const paused = run.actions.length > 0 || run.state === "paused";
+  const finishing = stillFinishing(run);
   const working = !run.completedAt && !paused && connected;
+  const inProgress = working ? running : [];
   const activity = run.completedAt
     ? "Activity"
     : !connected
@@ -233,11 +144,7 @@ export function ActivityRail({
           <h2>
             {paused ? <CirclePause size={18} /> : <Activity size={18} />} {activity}
           </h2>
-          {active && working && run.workers[active].startedAt ? (
-            <Timer start={run.workers[active].startedAt!} />
-          ) : (
-            <small>{seconds(elapsed)} of work</small>
-          )}
+          {elapsed > 0 && <small>{seconds(elapsed)} of work</small>}
         </div>
         {!run.completedAt && (
           <div class={paused ? "live-note waiting" : "live-note"} role="status" aria-live="polite">
@@ -248,33 +155,29 @@ export function ActivityRail({
                   ? run.waitingForMemory ? "Waiting for memory" : "Waiting for you"
                   : now || (calls ? "Preparing the next step" : "Checking both subscriptions")}
             </strong>
-            {working && next && !decidingRound && (
-              <small>
-                Next · {PROVIDER_NAME[next.role]} · {next.stage.label}
-              </small>
+            {working && next && !undecided && (
+              <small>Next · {nextRole ? `${PROVIDER_NAME[nextRole]} · ` : ""}{next.label}</small>
             )}
-            {paused && <small>No call is running. Your progress is saved.</small>}
+            {paused && <small>{finishing ? `${PROVIDER_NAME[finishing]}’s call may still finish.` : "No call is running."} Your progress is saved.</small>}
           </div>
         )}
         <div class="participants">
-          {roles.map((role) => {
+          {ROLES.map((role) => {
             const budget = run.budgets.provider[role];
             const { requested, lastResponse } = planningModelInfo(run, role);
             const settings = lastResponse ?? requested;
-            const running = active === role && working;
+            const call = inProgress.find((entry) => entry.role === role);
             return (
               <div class="participant" key={role}>
                 <ProviderMark role={role} />
                 <strong>{PROVIDER_NAME[role]}</strong>
-                <span class={running ? "running" : ""}>
-                  {running && <span class="spinner" />}
-                  {budget.consumed}/{budget.limit} calls
-                </span>
+                <span class="participant-calls">{budget.consumed}/{budget.limit} calls</span>
                 <small>
                   {run.billing[role]?.simulated ? "Demo" : lastResponse ? "Last response" : "Requested"}
                   {" · "}{modelLabel(settings?.model ?? "default")}
                   {settings && <> · {effortLabel(settings.effort)}</>}
                 </small>
+                {call && <p class="participant-now">{call.stage}{call.startedAt && <Timer start={call.startedAt} />}</p>}
               </div>
             );
           })}
@@ -284,20 +187,22 @@ export function ActivityRail({
           <span>{calls} of {combined} combined</span>
         </div>
         <ol class="call-log">
-          {working && active && (
-            <li class="running">
-              <ProviderMark role={active} size="sm" />
-              <strong>{activeStage?.label ?? "Working"}</strong>
-              <span class="spinner" />
+          {inProgress.map(({ role, stage }) => (
+            <li key={role} class="running">
+              <ProviderMark role={role} size="sm" />
+              <span>
+                <strong>{stage}</strong>
+                <small>{PROVIDER_NAME[role]} · in progress</small>
+              </span>
             </li>
-          )}
-          {connected && calls > entries.length + (active && working ? 1 : 0) && (
+          ))}
+          {connected && calls > entries.length + inProgress.length && (
             <li class="repair-note">Some attempts have no saved response.</li>
           )}
-          {entries.map(({ step, time }) => {
+          {entries.map(({ id, step, time }) => {
             return (
-              <li key={step.key}>
-                <button type="button" onClick={() => setChoice(step.key)}>
+              <li key={id}>
+                <button type="button" onClick={() => setChoice(id)}>
                   <ProviderMark role={step.role} size="sm" />
                   <span>
                     <strong>{callLabel(run, step)}</strong>
@@ -311,7 +216,7 @@ export function ActivityRail({
               </li>
             );
           })}
-          {!entries.length && !active && (
+          {!entries.length && !inProgress.length && (
             <li class="empty-log">Completed drafts and reviews will appear here.</li>
           )}
         </ol>

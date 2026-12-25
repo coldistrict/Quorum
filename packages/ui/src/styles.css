@@ -287,7 +287,7 @@ small {
 .eyebrow {
   margin: 0 0 0.3rem;
   color: var(--text-3);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -303,7 +303,7 @@ small {
   place-items: center;
   color: var(--text-2);
   background: var(--surface-3);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -474,7 +474,7 @@ small {
   height: 1.4rem;
   border-radius: 6px;
   padding: 0 0.45rem;
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -540,10 +540,10 @@ small {
   background: var(--accent-soft);
 }
 
-.pill-working .pill-dot,
-.status-dot.tone-working {
+/* It stands still: a review can work for two hours, and any endless animation
+   redraws the window all that time. The running clocks show that work goes on. */
+.pill-working .pill-dot {
   background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .pill-attention,
@@ -556,10 +556,9 @@ small {
   background: var(--warn-soft);
 }
 
-.pill-attention .pill-dot,
-.status-dot.tone-attention {
+/* Waiting for an answer can last for days, so it stands still. */
+.pill-attention .pill-dot {
   background: var(--warn);
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .pill-ok,
@@ -572,8 +571,7 @@ small {
   background: var(--ok-soft);
 }
 
-.pill-ok .pill-dot,
-.status-dot.tone-ok {
+.pill-ok .pill-dot {
   background: var(--ok);
 }
 
@@ -587,8 +585,7 @@ small {
   background: var(--warn-soft);
 }
 
-.pill-warn .pill-dot,
-.status-dot.tone-warn {
+.pill-warn .pill-dot {
   background: var(--warn);
 }
 
@@ -602,8 +599,7 @@ small {
   background: var(--bad-soft);
 }
 
-.pill-bad .pill-dot,
-.status-dot.tone-bad {
+.pill-bad .pill-dot {
   background: var(--bad);
 }
 
@@ -614,16 +610,6 @@ small {
 
 .pill-accent {
   color: var(--accent-strong);
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 35%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 5px transparent;
-  }
 }
 
 /* fields */
@@ -882,7 +868,7 @@ details[open] > summary .disclosure-chevron {
   align-items: center;
   margin: 0.25rem 0.5rem 0.5rem;
   color: var(--text-3);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -899,12 +885,6 @@ details[open] > summary .disclosure-chevron {
   list-style: none;
   overflow-y: auto;
   overscroll-behavior: contain;
-}
-
-.run-list-empty {
-  margin: 0.25rem 0.5rem;
-  color: var(--text-3);
-  font-size: 0.8rem;
 }
 
 .run-item {
@@ -1238,7 +1218,7 @@ details[open] > summary .disclosure-chevron {
   margin-bottom: 0.6rem;
   padding: 0;
   color: var(--text-3);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1323,7 +1303,6 @@ details[open] > summary .disclosure-chevron {
 
 .composer-dialog::backdrop {
   background: rgba(20, 20, 24, 0.45);
-  backdrop-filter: blur(3px);
 }
 
 .composer-dialog[open] {
@@ -1489,7 +1468,7 @@ details[open] > summary .disclosure-chevron {
 .run-snapshot span {
   margin-bottom: 0.2rem;
   color: var(--text-3);
-  font-size: 0.66rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1574,11 +1553,6 @@ details[open] > summary .disclosure-chevron {
    Workflow timeline
    -------------------------------------------------------------------------- */
 
-.timeline-wrap {
-  display: grid;
-  gap: 0.7rem;
-}
-
 .timeline-history {
   margin-top: 1rem;
   border-top: 1px solid var(--line);
@@ -1643,12 +1617,6 @@ details[open] > summary .disclosure-chevron {
   background: var(--ok-soft);
 }
 
-.stage-active {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  color: var(--accent-strong);
-  background: var(--accent-soft);
-}
-
 .stage-icon {
   display: inline-grid;
   flex: 0 0 auto;
@@ -1658,7 +1626,7 @@ details[open] > summary .disclosure-chevron {
   place-items: center;
   color: var(--text-3);
   background: var(--surface);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   box-shadow: inset 0 0 0 1px var(--line-2);
@@ -1668,11 +1636,6 @@ details[open] > summary .disclosure-chevron {
   color: var(--on-ink);
   background: var(--ok);
   box-shadow: none;
-}
-
-.stage-active .stage-icon {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .stage-roles {
@@ -1687,7 +1650,7 @@ details[open] > summary .disclosure-chevron {
   border-radius: 50%;
   place-items: center;
   color: var(--on-ink);
-  font-size: 0.58rem;
+  font-size: 0.72rem;
   font-weight: 800;
   background: var(--line-2);
 }
@@ -1697,18 +1660,12 @@ details[open] > summary .disclosure-chevron {
   background: var(--surface-4);
 }
 
-.mini-codex.mini-done,
-.mini-codex.mini-active {
+.mini-codex.mini-done {
   background: var(--codex);
 }
 
-.mini-claude.mini-done,
-.mini-claude.mini-active {
+.mini-claude.mini-done {
   background: var(--claude);
-}
-
-.mini-active {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px currentColor;
 }
 
 .spinner {
@@ -1721,31 +1678,10 @@ details[open] > summary .disclosure-chevron {
   animation: spin 0.9s linear infinite;
 }
 
-.spinner-inline {
-  width: 0.75rem;
-  height: 0.75rem;
-  margin-right: 0.15rem;
-  vertical-align: -0.1em;
-}
-
 @keyframes spin {
   to {
     transform: rotate(360deg);
   }
-}
-
-.timeline-now {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  margin: 0;
-  color: var(--text-2);
-  font-size: 0.85rem;
-  font-weight: 550;
-}
-
-.timeline-now-waiting {
-  color: var(--warn);
 }
 
 
@@ -2215,39 +2151,6 @@ details[open] > summary .disclosure-chevron {
   font-size: 0.95rem;
 }
 
-.skeleton {
-  display: grid;
-  gap: 0.6rem;
-  max-width: 40rem;
-  margin-top: 1rem;
-}
-
-.skeleton span {
-  display: block;
-  height: 0.85rem;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--surface-3) 0%, var(--surface-4) 50%, var(--surface-3) 100%);
-  background-size: 200% 100%;
-  animation: shimmer 1.6s linear infinite;
-}
-
-.skeleton span:nth-child(2) {
-  width: 85%;
-}
-
-.skeleton span:nth-child(3) {
-  width: 60%;
-}
-
-@keyframes shimmer {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-
 .document-caveat {
   display: flex;
   gap: 0.5rem;
@@ -2271,10 +2174,11 @@ details[open] > summary .disclosure-chevron {
 }
 
 .disclosure > summary {
-  display: flex;
-  flex-wrap: wrap;
+  /* The chevron keeps its place however the texts beside it wrap. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 0.35rem 0.75rem;
+  gap: 0.1rem 0.75rem;
   padding: 0.95rem 1.25rem;
   border-radius: var(--radius-lg);
 }
@@ -2292,6 +2196,10 @@ details[open] > summary .disclosure-chevron {
 .disclosure-title {
   flex: 1 1 auto;
   font-size: 0.95rem;
+}
+
+.disclosure > summary .disclosure-chevron {
+  grid-area: 1 / 2 / span 2;
 }
 
 .disclosure-hint {
@@ -2439,7 +2347,7 @@ details[open] > summary .disclosure-chevron {
   width: 1.3rem;
   height: 1.3rem;
   border-radius: 5px;
-  font-size: 0.62rem;
+  font-size: 0.72rem;
 }
 
 .provider-mark-md {
@@ -2472,7 +2380,6 @@ details[open] > summary .disclosure-chevron {
 
 .state-dot-live {
   background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .model-line {
@@ -2570,7 +2477,7 @@ details[open] > summary .disclosure-chevron {
   color: var(--text-2);
   background: var(--surface-3);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -2681,7 +2588,7 @@ details[open] > summary .disclosure-chevron {
 
 .stats dt {
   color: var(--text-3);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -2899,6 +2806,11 @@ details[open] > summary .disclosure-chevron {
     border-radius: var(--radius-md);
   }
 
+  /* Its summary and body bring their own. */
+  .disclosure {
+    padding: 0;
+  }
+
   .doc-sections,
   .reviews,
   .lanes,
@@ -2964,15 +2876,6 @@ details[open] > summary .disclosure-chevron {
 
   .banner {
     flex-wrap: wrap;
-  }
-
-  .document-toolbar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .document-toolbar .btn {
-    width: 100%;
   }
 
   .select-field {
