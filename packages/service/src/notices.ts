@@ -20,6 +20,14 @@ export function shortTitle(goal: string): string {
   return letters.length > TITLE_LENGTH ? letters.slice(0, TITLE_LENGTH - 1).join("").trimEnd() + "…" : line;
 }
 
+/**
+ * Whether a review that has its turn is getting anything done. Codex can ask in
+ * the middle of its call and wait there, while Claude's own call goes on.
+ */
+export function isWorking(run: RunProjection): boolean {
+  return run.actions.length === 0 || Object.values(run.workers).some((worker) => worker.state === "working");
+}
+
 /** Null while a review is working, continues by itself, or was cancelled. */
 export function noticeKind(run: RunProjection): Notice["kind"] | null {
   if (run.completedAt) return run.state === "cancelled" ? null : run.state === "failed" ? "stopped" : "finished";

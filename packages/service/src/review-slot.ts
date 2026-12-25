@@ -27,6 +27,11 @@ export class ReviewSlot {
     return this.holder !== null;
   }
 
+  /** The review that has the turn. */
+  get current(): string | null {
+    return this.holder;
+  }
+
   holds(id: string): boolean {
     return this.holder === id;
   }

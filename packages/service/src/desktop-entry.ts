@@ -94,7 +94,7 @@ async function start(config: DesktopConfig) {
     pauseOnUnknownPressure: true,
     uiDirectory: resolve(here, "../../ui/dist"),
     desktop: true,
-    onActivity: (active) => send({ type: "activity", active }),
+    onActivity: (active, working) => send({ type: "activity", active, working }),
     onNotice: (notice) => send({ type: "notice", ...notice }),
     ...(config.simulate && config.sessionLifetimeMs ? { sessionLifetimeMs: config.sessionLifetimeMs } : {}),
     ...(simulation

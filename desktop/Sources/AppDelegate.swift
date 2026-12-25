@@ -6,7 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var service: Service?
     private var serviceURL: URL?
     private var active = 0
-    private var activity: NSObjectProtocol?
+    /// What macOS has been told about the running review.
+    private var activity: (working: Bool, token: NSObjectProtocol)?
     private var stopping = false
     /// Set while the service stops so that it can start again with a new choice.
     private var reopening = false
@@ -215,7 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 renewals.removeValue(forKey: id)?(message["capability"] as? String)
             }
         case "activity":
-            setActive(message["active"] as? Int ?? 0)
+            setActive(message["active"] as? Int ?? 0, working: message["working"] as? Bool ?? false)
         case "notice":
             guard let kind = (message["kind"] as? String).flatMap(Notices.Kind.init),
                   let title = message["title"] as? String, !main.isInFront else { return }
@@ -271,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    private func setActive(_ count: Int) {
+    private func setActive(_ count: Int, working: Bool = false) {
         // The first review is when being told later starts to matter.
         if count > 0 && !askedForNotices {
             askedForNotices = true
@@ -280,13 +281,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if count == 0 && active > 0 && waitingChoice != nil { offerWaitingChoice() }
         active = count
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
-        if count > 0 && activity == nil {
-            activity = ProcessInfo.processInfo.beginActivity(
-                options: [.userInitiatedAllowingIdleSystemSleep], reason: "A review is running")
-        } else if count == 0, let current = activity {
-            ProcessInfo.processInfo.endActivity(current)
-            activity = nil
-        }
+        // A Mac that idles to sleep drops both providers in the middle of their
+        // calls. Its screen may sleep, and so may the Mac itself while a review is
+        // only held for memory or waits for an answer.
+        guard activity?.working != (count > 0 ? working : nil) else { return }
+        let earlier = activity
+        activity = count == 0 ? nil : (working, ProcessInfo.processInfo.beginActivity(
+            options: working ? .userInitiated : .userInitiatedAllowingIdleSystemSleep,
+            reason: "A review is running"))
+        if let earlier { ProcessInfo.processInfo.endActivity(earlier.token) }
     }
 
     private func serviceExited() {

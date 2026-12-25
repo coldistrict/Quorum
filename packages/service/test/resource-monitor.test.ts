@@ -4,13 +4,13 @@ import { ResourceGovernor, ResourceMonitor, type ResourceSample } from "../src/r
 /** A monitor on a clock the test moves, with timers that follow it. */
 function setup(options: { pauseOnUnknown?: boolean; always?: boolean } = {}) {
   let busy = false;
-  let reading: ResourceSample["memoryPressure"] = "green";
+  let reading: ResourceSample["memoryPressure"] | "stuck" = "green";
   let reads = 0;
   let slept = 0;
   const admitted: boolean[] = [];
   const governor = new ResourceGovernor({ pauseOnUnknown: options.pauseOnUnknown ?? true });
   const monitor = new ResourceMonitor(governor, {
-    read: async () => (reads++, reading),
+    read: async () => (reads++, reading === "stuck" ? new Promise<never>(() => {}) : reading),
     busy: () => busy,
     always: options.always ?? false,
     sampled: (value) => admitted.push(value),
@@ -21,7 +21,7 @@ function setup(options: { pauseOnUnknown?: boolean; always?: boolean } = {}) {
     governor, monitor, admitted,
     get reads() { return reads; },
     work(value: boolean) { busy = value; monitor.wake(); },
-    pressure(value: ResourceSample["memoryPressure"]) { reading = value; },
+    pressure(value: ResourceSample["memoryPressure"] | "stuck") { reading = value; },
     sleep(ms: number) { slept += ms; }
   };
 }
@@ -82,6 +82,83 @@ describe("watching resources", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(m.admitted).toEqual([false, true, true]);
     expect(m.governor.current().degraded).toBe(false);
+  });
+
+  it("is not fooled by a Mac that keeps waking for a moment", async () => {
+    const m = setup();
+    m.work(true);
+    await m.monitor.fresh();
+    for (let i = 0; i < 4; i++) {
+      m.sleep(15 * 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(m.monitor.current()).toMatchObject({ degraded: false, serializeAgents: false });
+    }
+  });
+
+  it("lets one slow moment pass without holding or serialising anything", async () => {
+    const m = setup();
+    m.work(true);
+    await m.monitor.fresh();
+    m.sleep(3_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(m.monitor.current()).toMatchObject({ degraded: false, serializeAgents: false, admitHeavyWork: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(m.monitor.current().degraded).toBe(false);
+  });
+
+  it("does not let a stage go by what was known before the Mac slept", async () => {
+    const m = setup();
+    m.work(true);
+    await m.monitor.fresh();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(m.monitor.current()).toMatchObject({ admitHeavyWork: true, serializeAgents: false });
+    m.sleep(60 * 60_000);
+    m.pressure("red");
+    // Asked before any timer has run: carefully on, and a new reading is taken.
+    expect(m.monitor.current()).toMatchObject({ admitHeavyWork: true, serializeAgents: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.monitor.current()).toMatchObject({ admitHeavyWork: false, lastSample: { memoryPressure: "red" } });
+    m.pressure("green");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(m.monitor.current()).toMatchObject({ admitHeavyWork: true, serializeAgents: false });
+  });
+
+  it("counts memory as unknown after three unreadable results, not one, and recovers at once", async () => {
+    const m = setup();
+    m.work(true);
+    await m.monitor.fresh();
+    m.pressure("unknown");
+    const before = m.reads;
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(m.reads).toBe(before + 1);
+    expect(m.monitor.current()).toMatchObject({ admitHeavyWork: true, serializeAgents: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(m.monitor.current()).toMatchObject({ degraded: true, lastSample: { memoryPressure: "unknown" } });
+    m.pressure("green");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(m.monitor.current()).toMatchObject({ degraded: false, admitHeavyWork: true, serializeAgents: false });
+  });
+
+  it("does not trust an old reading for ever when the tool never answers", async () => {
+    const m = setup();
+    m.work(true);
+    await m.monitor.fresh();
+    m.pressure("stuck");
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(m.monitor.current().admitHeavyWork).toBe(false);
+    m.pressure("green");
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(m.monitor.current().admitHeavyWork).toBe(true);
+  });
+
+  it("does not start a review on what an earlier one knew", async () => {
+    const m = setup();
+    await m.monitor.fresh(3);
+    m.pressure("unknown");
+    const settled = m.monitor.fresh(3);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await settled;
+    expect(m.governor.current().admitHeavyWork).toBe(false);
   });
 
   it("still notices an event loop that stays slow", async () => {

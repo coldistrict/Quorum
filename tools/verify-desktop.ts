@@ -527,7 +527,9 @@ async function resume(app: Driven, box: Sandbox, goal: string) {
   await finished(app, goal);
   const keys = box.dispatches().map((call) => call.role + " " + call.key);
   assert.equal(new Set(keys).size, 7);
-  assert.ok(keys.length <= 8, `${keys.length} calls for 7 stages`);
+  // Codex and Claude work on a stage at the same time, so one crash can lose the
+  // answers of two calls. Both are asked again; nothing already saved is.
+  assert.ok(keys.length <= 9, `${keys.length} calls for 7 stages`);
 }
 
 check("M6 a review started from the composer has Codex and Claude work at the same time", async () => {
@@ -1018,6 +1020,67 @@ check("M6 installing replaces a closed app and refuses a running one", async () 
     assert.deepEqual(readdirSync(join(box.root, "Applications")), ["Quorum.app"]);
   } finally {
     app?.process.kill("SIGKILL");
+    box.remove();
+  }
+});
+
+/** Whether macOS lists this app among the reasons not to sleep when idle. */
+function keepsAwake(app: Driven): boolean {
+  return execFileSync("/usr/bin/pmset", ["-g", "assertions"], { encoding: "utf8" }).split("\n")
+    .some((line) => line.includes(`pid ${app.process.pid}(`) && /PreventUserIdleSystemSleep|PreventSystemSleep|NoIdleSleep/.test(line));
+}
+
+check("M6 the Mac stays awake for a review that is working, and for nothing else", async () => {
+  const box = sandbox();
+  // Loaded into the service: reports a shortage of memory while the file exists.
+  const low = join(box.root, "low-memory");
+  const preload = join(box.root, "low-memory.mjs");
+  writeFileSync(preload, `
+    import child from "node:child_process";
+    import { existsSync } from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { promisify } from "node:util";
+    const real = child.execFile, run = promisify(real);
+    child.execFile = (...input) => real(...input);
+    child.execFile[promisify.custom] = async (program, ...rest) => program === "/usr/bin/memory_pressure" && existsSync(${JSON.stringify(low)})
+      ? { stdout: "System-wide memory free percentage: 5%", stderr: "" } : run(program, ...rest);
+    syncBuiltinESMExports();
+  `);
+  const env = { QUORUM_SERVICE_PRELOAD: preload, QUORUM_SIMULATE_DELAY_MS: "1500" };
+  let app = launch(box, env);
+  const begin = async (goal: string) => {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(page.typeGoal(goal));
+    await app.eval(page.submit);
+    await until(() => keepsAwake(app), "the Mac to be kept awake", 10_000);
+  };
+  try {
+    await app.waitFor(page.ready, "the composer");
+    assert.equal(keepsAwake(app), false, "nothing is running yet");
+    await begin("Held for memory");
+    writeFileSync(low, "");
+    await until(() => !keepsAwake(app), "a held review to let the Mac sleep");
+    assert.equal((await app.state()).active, 1, "it still counts, and continues by itself");
+    assert.ok((await app.eval<any[]>(page.runs))[0].waitingForMemory);
+    assert.equal(await app.quit(), 0);
+    rmSync(low);
+
+    // At its end, when it asks something, and when the service is lost.
+    for (const [goal, end] of [["Runs to its end", "finished"], ["Ask me first: anything", "asked"], ["Cut short", "killed"]] as const) {
+      const fresh = sandbox();
+      app = launch(fresh, env);
+      try {
+        await begin(goal);
+        if (end === "killed") process.kill((await app.state()).servicePID, "SIGKILL");
+        await until(() => !keepsAwake(app), `the Mac to be released: ${end}`);
+        await until(async () => (await app.state()).active === 0, "the count", 2_000);
+      } finally {
+        await app.quit();
+        fresh.remove();
+      }
+    }
+  } finally {
+    await app.quit();
     box.remove();
   }
 });
