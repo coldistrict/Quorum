@@ -527,7 +527,9 @@ async function resume(app: Driven, box: Sandbox, goal: string) {
   await finished(app, goal);
   const keys = box.dispatches().map((call) => call.role + " " + call.key);
   assert.equal(new Set(keys).size, 7);
-  assert.ok(keys.length <= 8, `${keys.length} calls for 7 stages`);
+  // Codex and Claude work on a stage at the same time, so one crash can lose the
+  // answers of two calls. Both are asked again; nothing already saved is.
+  assert.ok(keys.length <= 9, `${keys.length} calls for 7 stages`);
 }
 
 check("M5 quitting during a review asks; keep running finishes it in the background", async () => {
