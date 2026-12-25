@@ -325,6 +325,10 @@ export async function createBackup(claim: Claim, db: DatabaseSync, directory = j
   const target = join(directory, stamp);
   const partial = target + ".partial";
   try {
+    // One that was interrupted is worth nothing, and can be as large as the history.
+    for (const name of existsSync(directory) ? readdirSync(directory) : []) {
+      if (name.endsWith(".partial")) rmSync(join(directory, name), { recursive: true, force: true });
+    }
     mkdirSync(join(partial, "files"), { recursive: true, mode: 0o700 });
     const version = versionOf(db)!;
     const before = inspectChains(db);
