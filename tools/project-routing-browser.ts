@@ -16,6 +16,8 @@ const evidence = resolve('artifacts/project-routing-2026-09-05');
 mkdirSync(evidence, { recursive: true });
 const destinations: string[] = [];
 const options = {
+  // The review must not pause because this Mac happens to be busy.
+  memoryPressure: async () => 'green' as const,
   stateFile: join(root, 'events.sqlite'), uiDirectory: resolve('packages/ui/dist'),
   directoryPicker: async () => project,
   planning: { codexBinary: '/unused', portFactory: (_id: string, cwd: string) => { destinations.push(cwd); return fixturePort(); } },

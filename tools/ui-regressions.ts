@@ -16,6 +16,8 @@ mkdirSync(evidence, { recursive: true });
 let clarify = false;
 let alwaysReject = false;
 const app = createCollabServer({
+  // The review must not pause because this Mac happens to be busy.
+  memoryPressure: async () => "green",
   stateFile: join(root, "events.sqlite"),
   uiDirectory: resolve("packages/ui/dist"),
   planning: { codexBinary: "/unused", portFactory: () => fixturePort({ reject: true, clarify, alwaysReject }) },

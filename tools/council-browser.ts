@@ -30,6 +30,8 @@ const critic: CriticPort = {
   }
 };
 const app = createCollabServer({
+  // The review must not pause because this Mac happens to be busy.
+  memoryPressure: async () => "green",
   critic,
   stateFile: join(root, "test.sqlite"),
   uiDirectory: resolve(process.env.DUET_TEST_UI_DIR ?? "packages/ui/dist"),
@@ -200,6 +202,8 @@ try {
     let connected = false;
     const port = fakeCritic(recoverySends);
     return createCollabServer({
+      // The review must not pause because this Mac happens to be busy.
+      memoryPressure: async () => "green",
       stateFile: join(root, "recovery.sqlite"),
       uiDirectory: resolve(process.env.DUET_TEST_UI_DIR ?? "packages/ui/dist"),
       critic: {

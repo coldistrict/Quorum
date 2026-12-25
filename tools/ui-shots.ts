@@ -18,6 +18,10 @@ writeFileSync(join(legacyTaskRoot, "TASK.md"), "Objective: sample\n", { mode: 0o
 writeFileSync(join(legacyTaskRoot, "state.json"), '{"status":"completed"}\n', { mode: 0o600 });
 
 const app = createCollabServer({
+
+  // The review must not pause because this Mac happens to be busy.
+
+  memoryPressure: async () => "green",
   stateFile: join(directory, "events.sqlite"),
   uiDirectory,
   legacyTasksRoot: legacyRoot,
