@@ -14,3 +14,4 @@ artifacts/pr-2026-09-05/
 .env.*
 !.env.example
 artifacts/
+/dist/

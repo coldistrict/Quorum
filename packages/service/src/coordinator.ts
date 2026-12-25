@@ -568,6 +568,11 @@ export class Coordinator {
     this.options.publish?.(runId);
   }
 
+  /** Reviews with provider work in progress. Waiting cards don't count. */
+  activeCount(): number {
+    return (this.planningRunner?.activeCount ?? 0) + this.council.activeCount;
+  }
+
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     await Promise.all([this.planningRunner?.close(), this.council.close()]);

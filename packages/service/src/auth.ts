@@ -66,6 +66,11 @@ export class CapabilitySessions {
     return { ...session };
   }
 
+  /** A private app window replaces its session instead of keeping two alive. */
+  revokeAll() {
+    this.sessions.clear();
+  }
+
   validate(token: string | undefined): Session {
     if (!token) throw new Error("SESSION_MISSING");
     const session = this.sessions.get(token);

@@ -234,12 +234,21 @@ export class CodexAppServerClient {
   async metadataPreflight(input: Omit<CodexPreflightInput, "account" | "rateLimits">): Promise<PreflightResult> {
     const observed = await observeRuntime('codex', this.options.binary);
     input = { ...input, versionMatches: observed.versionMatches, schemaMatches: observed.schemaMatches };
-    await this.connect();
-    const [accountResult, limitsResult, initialConfigResult] = await Promise.all([
-      this.request("account/read", { refreshToken: false }),
-      this.request("account/rateLimits/read", null),
-      this.request("config/read", { cwd: this.options.cwd, includeLayers: true }),
-    ]);
+    let replies: any[];
+    try {
+      await this.connect();
+      replies = await Promise.all([
+        this.request("account/read", { refreshToken: false }),
+        this.request("account/rateLimits/read", null),
+        this.request("config/read", { cwd: this.options.cwd, includeLayers: true }),
+      ]);
+    } catch (error) {
+      // An unrecognized runtime may not speak this protocol at all. Say that it
+      // needs an app update instead of reporting whatever failed first.
+      if (observed.versionMatches && observed.schemaMatches) throw error;
+      return evaluateCodexPreflight({ ...input, account: null, rateLimits: null });
+    }
+    const [accountResult, limitsResult, initialConfigResult] = replies;
     let configResult = initialConfigResult;
     if (this.options.advisorToolIsolation) {
       const configured =

@@ -40,6 +40,22 @@ import {
   type ResourceSample,
 } from "./resources.ts";
 
+/** A packaged app with no installed Gemini runtime loses Gemini and nothing else. */
+const geminiNotSetUp: CriticPort = {
+  async inspect() {
+    return {
+      fingerprint: "",
+      blockers: ["Gemini is not set up. Choose your installed Antigravity 1.6.4 from the Quorum menu."]
+    };
+  },
+  async synthetic() {
+    throw new Error("Gemini is not set up");
+  },
+  async call() {
+    throw new Error("Gemini is not set up");
+  }
+};
+
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
@@ -69,6 +85,13 @@ export interface CollabServerOptions {
    * preflight fixtures; deterministic suites opt in explicitly.
    */
   developmentFixtures?: boolean;
+  /**
+   * Private app window: sessions live only in memory, only the 127.0.0.1
+   * origin is accepted, and browser-era cookies are never honoured.
+   */
+  desktop?: boolean;
+  /** The user's installed Gemini runtime, when there is no checkout copy. */
+  antigravityBinary?: string;
 }
 
 function contentType(path: string): string {
@@ -115,6 +138,7 @@ export function createCollabServer(options: CollabServerOptions) {
     throw new Error("LEGACY_ROOT_NOT_DIRECTORY");
   }
   const store = new EventStore(options.stateFile);
+  // Kept in the schema so the same database still opens in Duet.
   store.db.exec(`
     CREATE TABLE IF NOT EXISTS security_sessions (
       token_hash TEXT PRIMARY KEY,
@@ -122,7 +146,7 @@ export function createCollabServer(options: CollabServerOptions) {
       expires_at INTEGER NOT NULL
     )
   `);
-  const sessions = new CapabilitySessions(options.sessionLifetimeMs, {
+  const sessions = new CapabilitySessions(options.sessionLifetimeMs, options.desktop ? undefined : {
     put(session) {
       store.db
         .prepare(
@@ -150,13 +174,13 @@ export function createCollabServer(options: CollabServerOptions) {
   // Browser cookies are shared across localhost ports. Distinct databases
   // need distinct cookie names; the stable file identity also survives restart.
   const sessionCookieName = `collab_session_${createHash('sha256')
-    .update(options.stateFile === ':memory:' ? sessions.capability : realpathSync(options.stateFile))
+    .update(options.desktop || options.stateFile === ':memory:' ? sessions.capability : realpathSync(options.stateFile))
     .digest('hex').slice(0, 16)}`;
   function sessionToken(request: IncomingMessage): string | undefined {
     const cookies = parseCookies(request.headers.cookie);
     // Existing installations upgrade their legacy cookie on session restore.
     // The token must still validate against this database's own session table.
-    return cookies[sessionCookieName] ?? cookies.collab_session;
+    return cookies[sessionCookieName] ?? (options.desktop ? undefined : cookies.collab_session);
   }
   const directoryPicker = options.directoryPicker ?? pickNativeDirectory;
   let directoryPickerActive = false;
@@ -244,7 +268,7 @@ export function createCollabServer(options: CollabServerOptions) {
     const host = request.headers.host ?? "";
     return (
       host === `127.0.0.1:${actualPort}` ||
-      host === `localhost:${actualPort}` ||
+      (!options.desktop && host === `localhost:${actualPort}`) ||
       (actualPort === 0 && /^(?:127\.0\.0\.1|localhost):\d+$/.test(host))
     );
   }
@@ -302,12 +326,13 @@ export function createCollabServer(options: CollabServerOptions) {
   });
   store.appendListener = (event) => advisorService.noteEvent(event);
   const coordinator = new Coordinator(store, {
-    ...(options.critic ? {critic:options.critic} : options.planning?.portFactory ? {} : {
+    ...(options.critic ? {critic:options.critic} : options.planning?.portFactory ? {} :
+      options.desktop && !options.antigravityBinary ? {critic:geminiNotSetUp} : {
       critic:antigravity(result => {
         store.db.exec("CREATE TABLE IF NOT EXISTS council_synthetic (at TEXT, runtime TEXT, model TEXT, passed INTEGER)");
         store.db.prepare("INSERT INTO council_synthetic VALUES (?,?,?,?)")
           .run(result.at,result.runtime,result.model,Number(result.passed));
-      })
+      }, options.antigravityBinary)
     }),
     ...(options.planning ? { planning: options.planning } : {}),
     codexBinary,

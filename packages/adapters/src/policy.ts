@@ -163,7 +163,7 @@ export function evaluateCodexPreflight(input: CodexPreflightInput): PreflightRes
   const trace: string[] = [];
   trace.push("1:pins");
   if (!input.versionMatches || !input.schemaMatches) {
-    return block("codex", trace, "codex.pin_drift", "Install or approve the pinned Codex adapter version.", null);
+    return block("codex", trace, "codex.pin_drift", "The installed Codex does not match the version this app supports, so new reviews are blocked. Saved history stays available. A compatible app update is needed.", null);
   }
   trace.push("2:environment");
   if (input.forbiddenEnvironment.length || input.effectiveProviderOverride) {
@@ -302,7 +302,7 @@ export function evaluateClaudePreflight(input: ClaudePreflightInput): PreflightR
   const trace: string[] = [];
   trace.push("1:pins");
   if (!input.versionMatches || !input.sdkMatches) {
-    return block("claude", trace, "claude.pin_drift", "Use the pinned official Agent SDK and bundled CLI.", null);
+    return block("claude", trace, "claude.pin_drift", "The bundled Claude runtime does not match the version this app supports, so new reviews are blocked. Saved history stays available. A compatible app update is needed.", null);
   }
   trace.push("2:environment");
   if (

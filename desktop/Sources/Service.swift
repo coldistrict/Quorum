@@ -1,0 +1,179 @@
+import CryptoKit
+import Foundation
+
+/// Where this copy of the app keeps its own files. Overrides exist so tests can
+/// run against throwaway folders without touching the person's history.
+struct Locations {
+    let support: URL
+    let stateOverride: URL?
+    let simulate: Bool
+
+    static func current(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Locations {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let support = environment["QUORUM_SUPPORT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? folder.appendingPathComponent("Quorum", isDirectory: true)
+        let state = environment["QUORUM_STATE_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return Locations(support: support, stateOverride: state, simulate: environment["QUORUM_SIMULATE"] == "1")
+    }
+}
+
+/// Runs on the main thread in every run loop mode. The main dispatch queue is
+/// not serviced while AppKit waits to quit from inside a queued block, and
+/// these callbacks are what let it finish quitting.
+func onMain(_ work: @escaping () -> Void) {
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, work)
+    CFRunLoopWakeUp(CFRunLoopGetMain())
+}
+
+func after(_ seconds: TimeInterval, _ work: @escaping () -> Void) {
+    RunLoop.main.add(Timer(timeInterval: seconds, repeats: false) { _ in work() }, forMode: .common)
+}
+
+/// The few choices the app itself remembers.
+struct Settings: Codable {
+    /// The Gemini runtime the person picked, if not the one beside the app.
+    var antigravityPath: String?
+
+    private static func file(_ support: URL) -> URL { support.appendingPathComponent("settings.json") }
+
+    static func load(_ support: URL) -> Settings {
+        guard let data = try? Data(contentsOf: file(support)),
+              let settings = try? JSONDecoder().decode(Settings.self, from: data) else { return Settings() }
+        return settings
+    }
+
+    func save(_ support: URL) throws {
+        try JSONEncoder().encode(self).write(to: Settings.file(support), options: .atomic)
+    }
+
+    /// The service checks version, hash and signing team before any use.
+    func geminiRuntime(_ support: URL) -> String? {
+        let installed = support.appendingPathComponent("runtime/antigravity/agy").path
+        return [antigravityPath, installed].compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0) }
+    }
+}
+
+enum ServiceError: Error {
+    case runtimeChanged
+    case cannotStart(String)
+
+    var message: String {
+        switch self {
+        case .runtimeChanged:
+            return "Part of this app has changed since it was built. Rebuild or reinstall Quorum. Your history has not been touched."
+        case .cannotStart(let reason):
+            return reason
+        }
+    }
+}
+
+/// Runs the bundled Node service and speaks its line protocol. Callbacks arrive
+/// on the main queue. The child gets a small environment so that nothing from a
+/// shell profile can reroute a provider to paid API access.
+final class Service {
+    var onMessage: (([String: Any]) -> Void)?
+    var onExit: ((Int32) -> Void)?
+
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+    private var buffer = Data()
+    private(set) var exited = false
+
+    var processIdentifier: Int32 { process.processIdentifier }
+
+    static func environment(_ source: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var result = [
+            "HOME": NSHomeDirectory(),
+            "USER": NSUserName(),
+            "LOGNAME": NSUserName(),
+            "TMPDIR": NSTemporaryDirectory(),
+            "LANG": source["LANG"] ?? "en_US.UTF-8",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "SHELL": "/bin/zsh",
+        ]
+        #if AUTOMATION
+        // The test copy runs with a throwaway home so real sign-ins stay unread.
+        if let home = source["HOME"] { result["HOME"] = home }
+        #endif
+        return result
+    }
+
+    private static func digest(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func start(resources: URL, locations: Locations) throws {
+        let node = resources.appendingPathComponent("runtime/node")
+        let app = resources.appendingPathComponent("app")
+        let pins = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: app.appendingPathComponent("pin-manifest.json"))) as? [String: Any]
+        let expected = (pins?["desktopNode"] as? [String: Any])?["sha256"] as? String
+        guard let expected, try Service.digest(of: node) == expected else { throw ServiceError.runtimeChanged }
+
+        let logs = locations.support.appendingPathComponent("logs", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let log = logs.appendingPathComponent("service.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+
+        process.executableURL = node
+        process.arguments = [app.appendingPathComponent("packages/service/src/desktop-entry.js").path]
+        process.environment = Service.environment()
+        process.currentDirectoryURL = locations.support
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = try FileHandle(forWritingTo: log)
+
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            onMain { self?.receive(data) }
+        }
+        process.terminationHandler = { [weak self] process in
+            let status = process.terminationStatus
+            // Let the last lines be delivered before reporting the exit.
+            onMain {
+                after(0.1) {
+                    self?.exited = true
+                    self?.onExit?(status)
+                }
+            }
+        }
+        try process.run()
+    }
+
+    private func receive(_ data: Data) {
+        buffer.append(data)
+        while let end = buffer.firstIndex(of: 0x0A) {
+            let line = buffer.subdata(in: buffer.startIndex..<end)
+            buffer.removeSubrange(buffer.startIndex...end)
+            if let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+                onMessage?(message)
+            }
+        }
+    }
+
+    func send(_ message: [String: Any]) {
+        guard !exited, process.isRunning,
+              var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        data.append(0x0A)
+        try? input.fileHandleForWriting.write(contentsOf: data)
+    }
+
+    /// Ends the service without waiting for it to agree.
+    func terminate() {
+        if process.isRunning { process.terminate() }
+    }
+
+    func kill() {
+        if process.isRunning { Foundation.kill(process.processIdentifier, SIGKILL) }
+    }
+}

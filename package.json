@@ -13,6 +13,8 @@
     "verify:zero-call": "node --import tsx tools/verify-zero-call.ts",
     "doctor": "node --import tsx tools/doctor.ts",
     "login:claude": "node --import tsx tools/claude-login.ts",
+    "app:build": "node --import tsx tools/build-app.ts",
+    "app:verify": "node --import tsx tools/build-app.ts && node --import tsx tools/build-app.ts --automation && node --import tsx tools/verify-desktop.ts",
     "start": "node --import tsx packages/service/src/cli.ts",
     "report:overhead": "node --import tsx tools/report-overhead.ts",
     "soak": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/soak.ts",

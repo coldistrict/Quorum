@@ -447,6 +447,10 @@ export class CouncilRunner {
       this.append(run, "council_result", "coordinator", { id: a.id, status: "cancelled", ...empty });
     this.append(this.store.projection(id), "council_finished", "user", { outcome: "cancelled" });
   }
+  get activeCount() {
+    return this.active.size;
+  }
+
   async close() {
     for (const work of this.active.values()) work.controller.abort();
     await Promise.all([...this.active.values()].map((w) => w.done));

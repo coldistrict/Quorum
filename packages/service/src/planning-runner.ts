@@ -161,6 +161,7 @@ export class PlanningRunner {
     active.controller.abort();
     await Promise.all([closePort(active), active.done]);
   }
+  get activeCount(): number { return this.active.size; }
   async close(): Promise<void> { await Promise.all([...this.active.keys()].map(id => this.cancel(id))); }
   private append<T>(runId: string, actor: AppendCommand['actor'], type: AppendCommand['type'], payload: T) {
     const event = this.store.append({ runId, actor, type, payload, idempotencyKey: `planning:${type}:${randomUUID()}` });

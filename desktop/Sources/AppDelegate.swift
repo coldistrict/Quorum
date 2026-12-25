@@ -1,0 +1,277 @@
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let locations = Locations.current()
+    private var main: MainWindow!
+    private var service: Service?
+    private var serviceURL: URL?
+    private var active = 0
+    private var activity: NSObjectProtocol?
+    private var stopping = false
+    private var renewals: [Int: (String?) -> Void] = [:]
+    private var renewalID = 0
+    #if AUTOMATION
+    private var automation: Automation?
+    #endif
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let other = otherInstance() {
+            other.activate()
+            exit(0)
+        }
+        main = MainWindow()
+        main.renewSession = { [weak self] done in self?.renew(done) }
+        NSApp.mainMenu = makeMenu()
+        main.showStatus("Opening Quorum…", "Your history will appear in a moment.")
+        main.show()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        #if AUTOMATION
+        automation = Automation(window: main, delegate: self)
+        #endif
+        startService()
+    }
+
+    private func otherInstance() -> NSRunningApplication? {
+        guard let identifier = Bundle.main.bundleIdentifier else { return nil }
+        let own = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+            .first { $0.processIdentifier != own && !$0.isTerminated && locations.stateOverride == nil }
+    }
+
+    // MARK: Service
+
+    private func startService() {
+        let service = Service()
+        self.service = service
+        service.onMessage = { [weak self] in self?.receive($0) }
+        service.onExit = { [weak self, weak service] status in
+            guard let self, let service, self.service === service else { return }
+            self.serviceExited(status)
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: locations.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try service.start(resources: Bundle.main.resourceURL!, locations: locations)
+        } catch {
+            self.service = nil
+            let message = (error as? ServiceError)?.message ?? error.localizedDescription
+            main.showStatus("Quorum could not start", message)
+            return
+        }
+        let state = locations.stateOverride
+            ?? locations.support.appendingPathComponent("history", isDirectory: true)
+        var config: [String: Any] = ["type": "start", "stateDir": state.path, "simulate": locations.simulate]
+        if let runtime = Settings.load(locations.support).geminiRuntime(locations.support) {
+            config["antigravity"] = runtime
+        }
+        if let delay = ProcessInfo.processInfo.environment["QUORUM_SIMULATE_DELAY_MS"].flatMap(Int.init) {
+            config["delayMs"] = delay
+        }
+        service.send(config)
+    }
+
+    private func receive(_ message: [String: Any]) {
+        #if AUTOMATION
+        automation?.observe(message)
+        #endif
+        switch message["type"] as? String {
+        case "ready":
+            guard let text = message["url"] as? String, let url = URL(string: text),
+                  url.host == "127.0.0.1", let capability = message["capability"] as? String else { return }
+            serviceURL = url
+            main.load(url: url, capability: capability)
+        case "capability":
+            if let id = message["id"] as? Int {
+                renewals.removeValue(forKey: id)?(message["capability"] as? String)
+            }
+        case "activity":
+            setActive(message["active"] as? Int ?? 0)
+        case "pick-folder":
+            if let id = message["id"] as? Int { pickFolder(id) }
+        case "blocked":
+            main.showStatus("Quorum could not open your history",
+                            message["reason"] as? String ?? "The service did not start.")
+        default:
+            break
+        }
+    }
+
+    private func renew(_ done: @escaping (String?) -> Void) {
+        guard let service, !service.exited else { return done(nil) }
+        renewalID += 1
+        let id = renewalID
+        renewals[id] = done
+        service.send(["type": "renew", "id": id])
+        after(5) { [weak self] in
+            self?.renewals.removeValue(forKey: id)?(nil)
+        }
+    }
+
+    private func pickFolder(_ id: Int) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        panel.message = "Choose a project folder. Quorum only reads it."
+        main.show()
+        panel.beginSheetModal(for: main.window) { [weak self] response in
+            let path: Any = response == .OK ? (panel.url?.path as Any? ?? NSNull()) : NSNull()
+            self?.service?.send(["type": "picked", "id": id, "path": path])
+        }
+    }
+
+    private func setActive(_ count: Int) {
+        active = count
+        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        if count > 0 && activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep], reason: "A review is running")
+        } else if count == 0, let current = activity {
+            ProcessInfo.processInfo.endActivity(current)
+            activity = nil
+        }
+    }
+
+    private func serviceExited(_ status: Int32) {
+        service = nil
+        setActive(0)
+        renewals.values.forEach { $0(nil) }
+        renewals.removeAll()
+        if stopping {
+            NSApp.reply(toApplicationShouldTerminate: true)
+            return
+        }
+        main.showStatus("Quorum's service stopped",
+                        "Saved work is kept, and nothing will be sent again on its own. Quit and reopen Quorum to continue.")
+        main.show()
+    }
+
+    // MARK: Application
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let service, !service.exited else { return .terminateNow }
+        stopping = true
+        service.send(["type": "stop"])
+        after(25) { [weak service] in service?.kill() }
+        return .terminateLater
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        main.show()
+        return true
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    @objc private func didWake() {
+        main.dispatch("wake")
+    }
+
+    #if AUTOMATION
+    var automationState: [String: Any] {
+        [
+            "windowVisible": main.window.isVisible,
+            "badge": NSApp.dockTile.badgeLabel ?? "",
+            "servicePID": service.map { Int($0.processIdentifier) } ?? 0,
+            "url": serviceURL?.absoluteString ?? "",
+            "active": active,
+        ]
+    }
+    func automationReopen() { _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) }
+    #endif
+
+    // MARK: Menu
+
+    @objc private func newBrief() {
+        main.show()
+        main.dispatch("new")
+    }
+
+    @objc private func search() {
+        main.show()
+        main.dispatch("search")
+    }
+
+    @objc private func showWindow() {
+        main.show()
+    }
+
+    @objc private func chooseGeminiRuntime() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        panel.treatsFilePackagesAsDirectories = true
+        panel.prompt = "Choose"
+        panel.message = "Choose your installed Antigravity 1.6.4 program (agy). Quorum checks it before use."
+        main.show()
+        panel.beginSheetModal(for: main.window) { [weak self] response in
+            guard let self, response == .OK, let path = panel.url?.path else { return }
+            var settings = Settings.load(self.locations.support)
+            settings.antigravityPath = path
+            let alert = NSAlert()
+            do {
+                try settings.save(self.locations.support)
+                alert.messageText = "Gemini runtime saved"
+                alert.informativeText = "Quit and reopen Quorum to use it."
+            } catch {
+                alert.messageText = "The choice could not be saved"
+                alert.informativeText = error.localizedDescription
+            }
+            alert.beginSheetModal(for: self.main.window)
+        }
+    }
+
+    private func makeMenu() -> NSMenu {
+        let bar = NSMenu()
+        func submenu(_ title: String, _ items: [NSMenuItem]) {
+            let item = NSMenuItem()
+            let menu = NSMenu(title: title)
+            items.forEach(menu.addItem)
+            item.submenu = menu
+            bar.addItem(item)
+        }
+        func item(_ title: String, _ action: Selector?, _ key: String = "",
+                  _ target: AnyObject? = nil, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = target
+            return item
+        }
+        submenu("Quorum", [
+            item("About Quorum", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Choose Gemini Runtime…", #selector(chooseGeminiRuntime), "", self),
+            .separator(),
+            item("Hide Quorum", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", nil, [.command, .option]),
+            .separator(),
+            item("Quit Quorum", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+        submenu("File", [
+            item("New Brief", #selector(newBrief), "n", self),
+            .separator(),
+            item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        submenu("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", nil, [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Search History", #selector(search), "f", self),
+        ])
+        submenu("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Show Quorum", #selector(showWindow), "0", self),
+        ])
+        return bar
+    }
+}

@@ -1,0 +1,93 @@
+#if AUTOMATION
+import AppKit
+import WebKit
+
+/// Compiled only into the test copy of the app, which has its own bundle
+/// identifier. A test drives the real window over the app's stdin and stdout.
+/// The shipped app contains none of this.
+final class Automation {
+    private let window: MainWindow
+    private unowned let delegate: AppDelegate
+    private var buffer = Data()
+
+    init(window: MainWindow, delegate: AppDelegate) {
+        self.window = window
+        self.delegate = delegate
+        FileHandle.standardInput.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            onMain { self?.receive(data) }
+        }
+    }
+
+    func observe(_ message: [String: Any]) {
+        // Credentials are not repeated, even to tests.
+        var copy = message
+        copy.removeValue(forKey: "capability")
+        reply(["event": copy])
+    }
+
+    private func reply(_ value: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: value) else { return }
+        data.append(0x0A)
+        FileHandle.standardOutput.write(data)
+    }
+
+    private func receive(_ data: Data) {
+        buffer.append(data)
+        while let end = buffer.firstIndex(of: 0x0A) {
+            let line = buffer.subdata(in: buffer.startIndex..<end)
+            buffer.removeSubrange(buffer.startIndex...end)
+            if let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { run(message) }
+        }
+    }
+
+    private func run(_ message: [String: Any]) {
+        let id = message["id"] as? Int ?? 0
+        switch message["cmd"] as? String {
+        case "eval":
+            window.webView.callAsyncJavaScript(
+                message["js"] as? String ?? "", arguments: [:], in: nil, in: .page
+            ) { [weak self] result in
+                switch result {
+                case .success(let value):
+                    self?.reply(["id": id, "result": value is NSNull ? NSNull() : value])
+                case .failure(let error):
+                    let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+                    self?.reply(["id": id, "error": detail ?? error.localizedDescription])
+                }
+            }
+        case "snapshot":
+            window.webView.takeSnapshot(with: nil) { [weak self] image, error in
+                guard let image, let tiff = image.tiffRepresentation,
+                      let bitmap = NSBitmapImageRep(data: tiff),
+                      let png = bitmap.representation(using: .png, properties: [:]),
+                      let path = message["path"] as? String,
+                      (try? png.write(to: URL(fileURLWithPath: path))) != nil
+                else { self?.reply(["id": id, "error": error?.localizedDescription ?? "snapshot failed"]); return }
+                self?.reply(["id": id, "result": path])
+            }
+        case "resize":
+            window.window.setContentSize(NSSize(
+                width: message["width"] as? Double ?? 1180, height: message["height"] as? Double ?? 820))
+            reply(["id": id, "result": true])
+        case "state":
+            reply(["id": id, "result": delegate.automationState])
+        case "close-window":
+            window.window.performClose(nil)
+            reply(["id": id, "result": true])
+        case "reopen":
+            delegate.automationReopen()
+            reply(["id": id, "result": true])
+        case "quit":
+            reply(["id": id, "result": true])
+            NSApp.terminate(nil)
+        default:
+            reply(["id": id, "error": "unknown command"])
+        }
+    }
+}
+#endif

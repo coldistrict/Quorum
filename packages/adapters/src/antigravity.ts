@@ -16,7 +16,10 @@ import { assertSafe, NeonSession } from "./acp-session.ts";
 import { councilJson, digest } from "@collab/kernel";
 
 type Effort = CouncilSelection["effort"];
-const binary = join(
+// The checkout keeps the pinned runtime here. A packaged app has no checkout, so
+// it names the person's installed copy once, at startup. The same hash, signature
+// and version checks apply to whichever file is named.
+let binary = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../artifacts/runtime/antigravity/1.6.4/agy"
 );
@@ -567,6 +570,10 @@ export function guardedCritic(
   };
 }
 const ATTEMPT_TIMEOUT = 360000;
-export function antigravity(record?: (result: NonNullable<CriticReadiness["synthetic"]>) => void) {
+export function antigravity(
+  record?: (result: NonNullable<CriticReadiness["synthetic"]>) => void,
+  installed?: string
+) {
+  if (installed) binary = installed;
   return guardedCritic({ probe: officialEvidence, agent: officialAgent }, record);
 }
