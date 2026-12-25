@@ -1,7 +1,7 @@
 import type { RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { appName } from "./desktop.ts";
+import { appName, desktop } from "./desktop.ts";
 import { DuetMark, ProjectHistory } from "./projects.tsx";
 import { useStable } from "./render.tsx";
 import type { Theme } from "./theme.ts";
@@ -76,9 +76,9 @@ export function Sidebar({
       </nav>
       <div class="sidebar-foot">
         <ThemeToggle theme={theme} onChange={onTheme} />
-        <span class="local-badge" title="The service listens on 127.0.0.1 only and never writes to your sources.">
+        {!desktop && <span class="local-badge" title="The service listens on 127.0.0.1 only and never writes to your sources.">
           <span class="local-dot" aria-hidden="true" /> Local workspace
-        </span>
+        </span>}
       </div>
     </aside>
   );

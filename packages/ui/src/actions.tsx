@@ -43,7 +43,7 @@ export function ActionDrawer({
           {Icon.message({ size: 18 })}
         </span>
         <div>
-          <p class="eyebrow">{heldForMemory ? "Paused for memory" : "Paused for you"}</p>
+          {heldForMemory && <p class="eyebrow">Paused for memory</p>}
           <h2 id="actions-heading">
             {heldForMemory ? "This continues by itself" : `Your input is needed${actions.length > 1 ? ` (${actions.length})` : ""}`}
           </h2>
@@ -123,7 +123,7 @@ export function ActionDrawer({
               />
               <small>
                 {action.requiresDetailsFor.length === 1
-                  ? `${desktop ? "⌘ Return" : "⌘ / Ctrl + Enter"} selects “${action.requiresDetailsFor[0]}”.`
+                  ? `${desktop ? "⌘ Return" : "⌘ / Ctrl + Enter"} sends it.`
                   : `Needed for ${action.requiresDetailsFor.join(" or ")}.`}
               </small>
             </label>

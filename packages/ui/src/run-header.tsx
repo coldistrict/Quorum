@@ -2,8 +2,31 @@ import { getPlanningLimits, type RunProjection } from "@collab/contracts";
 import { CornerDownRight, Folder } from "lucide-preact";
 import { useEffect, useState } from "preact/hooks";
 import { billingLabel } from "./billing.tsx";
+import { projectName } from "./projects.tsx";
 import { reviewNames } from "./review-settings.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, RelativeTime, StatusPill, firstLine, humanize, runStatus } from "./ui.tsx";
+
+/** The project, unless it only repeats the brief's title, and when the work ran. */
+export function RunContext({ run }: { run: RunProjection }) {
+  const project = projectName(run);
+  const started = run.goal?.createdAt;
+  return (
+    <div class="breadcrumb">
+      {project !== firstLine((run.goal?.goal ?? "").trim()) && (
+        <span class="breadcrumb-project" aria-label="Collaboration project">
+          <Folder size={15} aria-hidden="true"/> <strong title={run.goal?.workspace}>{project}</strong>
+        </span>
+      )}
+      {!run.planning && <span>Execution run</span>}
+      {started && !run.completedAt && (
+        <time dateTime={started} title={new Date(started).toLocaleString()}>Started <RelativeTime at={started} /></time>
+      )}
+      {run.completedAt && (
+        <time dateTime={run.completedAt} title={started && `Started ${new Date(started).toLocaleString()}`}>Finished <RelativeTime at={run.completedAt} /></time>
+      )}
+    </div>
+  );
+}
 
 export function RunHeader({
   run, connected,
@@ -22,7 +45,6 @@ export function RunHeader({
   onExport: () => void;
 }) {
   const status = !connected && !run.completedAt ? { label: "Reconnecting", tone: "muted" as const } : runStatus(run);
-  const started = run.goal?.createdAt;
   // The first line of a brief is its title; the rest follows in body type.
   // A long brief is clamped so the run's status and answer stay near the top;
   // the full text remains in the heading for assistive technology and tests.
@@ -57,23 +79,6 @@ export function RunHeader({
     <section class="card run-header" aria-labelledby="run-goal-heading">
       <div class="run-title-row">
         <div class="run-title">
-          <p class="eyebrow">
-            {run.council ? "Council" : run.planning ? "Collaboration" : "Execution run"}
-            {started ? (
-              <>
-                {" · "}
-                <time dateTime={started} title={new Date(started).toLocaleString()}>
-                  started <RelativeTime at={started} />
-                </time>
-              </>
-            ) : null}
-            {run.completedAt ? (
-              <>
-                {" · "}
-                <time dateTime={run.completedAt}>finished <RelativeTime at={run.completedAt} /></time>
-              </>
-            ) : null}
-          </p>
           <h2
             id="run-goal-heading"
             tabIndex={-1}

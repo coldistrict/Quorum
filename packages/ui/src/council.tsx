@@ -7,7 +7,7 @@ import {
   type CriticReadiness,
   type RunProjection
 } from "@collab/contracts";
-import { councilLabel, effortLabel, humanize, Icon, PROVIDER_NAME, ReportedSettings } from "./ui.tsx";
+import { councilLabel, effortLabel, humanize, Icon, formatClock, PROVIDER_NAME, ReportedSettings, seconds, Timer } from "./ui.tsx";
 import { projectName } from "./projects.tsx";
 
 const STAGE_NAME: Record<string, string> = {
@@ -15,37 +15,33 @@ const STAGE_NAME: Record<string, string> = {
   confirm: "Response check", final: "Final check",
 };
 
-function statusWord(status: string) {
-  if (status === "ok") return "Completed";
-  if (status === "active") return "Working";
-  return humanize(status).replace(/^./, (letter) => letter.toUpperCase());
-}
+const spent = (ms: number) => ms > 0 && ms < 60_000 ? "<1" : String(Math.ceil(ms / 60_000));
+
+/** The words of the exchange as people would say them. */
+const WORD: Record<string, string> = { ok: "Completed", active: "Working", accept: "Accepted", reject: "Rejected" };
+const word = (value: string) => WORD[value] ?? humanize(value).replace(/^./, (letter) => letter.toUpperCase());
 
 export function CouncilActivity({ run }: { run: RunProjection }) {
   const c = run.council!;
   return (
-    <aside class="activity-rail council" aria-label="Council activity">
+    <aside class={run.completedAt ? "activity-rail council council-done" : "activity-rail council"} aria-label="Council activity">
       <section class="card activity-card">
         <h3>Council activity</h3>
-        <small>
-          Version {effectivePlanning(run)!.documents[0]!.number} · Both approved ·{" "}
-          {run.goal!.completionEvidence.length ? "Requirements met" : "No requirements"}
+        <p role="status">{run.completedAt ? "" : run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
+        <small title="Checking the connection counts toward each call’s limit of six minutes. Time waiting for you does not count.">
+          {c.attempts.length} of 9 calls · {spent(c.usedMs)} of 60 min used
         </small>
-        <p role="status">{run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
-        <p>
-          {c.attempts.length} of 9 calls reserved · {Math.ceil(c.usedMs / 1000)} of 3,600 seconds used
-        </p>
-        <small>Preflight counts toward each six-minute limit. Time waiting for you is excluded.</small>
         <ol class="council-log">
           {c.attempts.map((a) => (
             <li key={a.id}>
               <strong>{a.role === "gemini" ? "Gemini" : PROVIDER_NAME[a.role]}</strong> ·{" "}
               {STAGE_NAME[a.stage.split(":")[0]!] ?? a.stage}
               <p>
-                {statusWord(a.status)} ·{" "}
-                {a.durationMs == null
-                  ? "deadline " + new Date(a.deadline).toLocaleTimeString()
-                  : (a.durationMs / 1000).toFixed(1) + " s"}
+                {word(a.status)}
+                {a.durationMs != null ? " · " + seconds(a.durationMs)
+                  : a.status === "active" && !run.completedAt && <>
+                    {" · "}<Timer start={a.started} />{" · "}stops by {formatClock(new Date(a.deadline).toISOString())}
+                  </>}
               </p>
               {a.identity && (
                 <small>
@@ -58,11 +54,11 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
                   )}
                 </small>
               )}
-              <small>
+              {a.status !== "active" && <small>
                 {a.usage && a.usageComplete
                   ? (a.usage.input + a.usage.cachedInput + a.usage.output).toLocaleString() + " reported tokens"
                   : "Usage unknown"}
-              </small>
+              </small>}
             </li>
           ))}
         </ol>
@@ -112,7 +108,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
             </summary>
             <div>
               <small>
-                {packet.model} · {statusWord(attempt.status)}
+                {packet.model} · {word(attempt.status)}
               </small>
               <strong>Gemini response</strong>
               {findings ? (
@@ -120,7 +116,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
                   {verdicts?.map((v) => (
                     <p key={v.id}>
                       <b>
-                        {v.id} · {v.verdict}
+                        {v.id} · {word(v.verdict)}
                       </b>{" "}
                       {v.reason}
                     </p>
@@ -130,7 +126,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
                     <div key={f.id}>
                       <p>
                         <b>
-                          {f.id} · {f.severity}
+                          {f.id} · {word(f.severity)}
                         </b>{" "}
                         {f.issue}
                       </p>
@@ -174,7 +170,7 @@ function Findings({ run }: { run: RunProjection }) {
         return (
           <article class="council-finding" key={f.id}>
             <h4>
-              {f.id} · {f.severity} · {f.issue}
+              {f.issue} <small>{f.id} · {word(f.severity)}</small>
             </h4>
             <p>{f.consequence}</p>
             <p>
@@ -182,11 +178,11 @@ function Findings({ run }: { run: RunProjection }) {
             </p>
             {f.references.map((r) => (
               <p key={r.id}>
-                <strong>{r.id}</strong> · {r.quote ? "“" + r.quote + "”" : "Missing: " + r.omission}
+                <strong>{word(r.id)}</strong> · {r.quote ? "“" + r.quote + "”" : "Missing: " + r.omission}
               </p>
             ))}
             {f.id.startsWith("N") ? (
-              <strong class="council-warning">New open critic note · no further round</strong>
+              <strong class="council-warning">New in the final check. It stays open: there is no further round.</strong>
             ) : (
               f.severity === "material" && (
                 <>
@@ -195,7 +191,7 @@ function Findings({ run }: { run: RunProjection }) {
                     return (
                       <p key={role}>
                         <strong>
-                          {PROVIDER_NAME[role]} · {row?.decision ?? "No response"}
+                          {PROVIDER_NAME[role]} · {row ? word(row.decision) : "No response"}
                         </strong>{" "}
                         {row?.reason}
                       </p>
@@ -203,7 +199,7 @@ function Findings({ run }: { run: RunProjection }) {
                   })}
                   <p>
                     <strong>
-                      Decision · {result?.decision ?? "Open"}
+                      Decision · {result ? word(result.decision) : "Open"}
                       {c.outcome?.confirmed === false && " (unconfirmed)"}
                     </strong>{" "}
                     {result?.reason}
@@ -213,7 +209,7 @@ function Findings({ run }: { run: RunProjection }) {
             )}
             {verdict && (
               <p>
-                <strong>Gemini · {verdict.verdict}</strong> {verdict.reason}
+                <strong>Gemini · {word(verdict.verdict)}</strong> {verdict.reason}
               </p>
             )}
           </article>
@@ -407,7 +403,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
                   c.checks[role] && (
                     <p key={role}>
                       <strong>
-                        {PROVIDER_NAME[role]} · {c.checks[role]!.confirmed ? "confirmed" : "refused"}
+                        {PROVIDER_NAME[role]} · {c.checks[role]!.confirmed ? "Confirmed" : "Refused"}
                       </strong>{" "}
                       {c.checks[role]!.review.rationale}
                     </p>

@@ -103,7 +103,7 @@ function hasGeminiSession(run: RunProjection) {
 function workingLabel(run: RunProjection): string | undefined {
   if (!run.planning || run.council) return undefined;
   const [first, second] = planningStages(run).running;
-  return first && `${second ? "Codex and Claude" : PROVIDER_NAME[first.role]} · ${first.stage}`;
+  return first && `${second ? "Both" : PROVIDER_NAME[first.role]} · ${first.stage}`;
 }
 
 const Task = memo(function Task({ run, selected, gemini, onSelect }: {
@@ -142,7 +142,7 @@ const Task = memo(function Task({ run, selected, gemini, onSelect }: {
               ) : (
                 <span class="status-dot" aria-hidden="true" />
               )}
-              {status.tone === "working" ? workingLabel(run) ?? status.label : status.label}
+              <span class="run-item-label">{status.tone === "working" ? workingLabel(run) ?? status.label : status.label}</span>
             </span>
             <RelativeTime at={run.goal?.createdAt} />
           </span>
@@ -249,7 +249,7 @@ export function ProjectHistory({
           <input
             type="search"
             aria-label="Search projects and tasks"
-            placeholder="Search projects and tasks"
+            placeholder="Search"
             value={search}
             onInput={(event) => setSearch(event.currentTarget.value)}
             onKeyDown={(event) => {
@@ -272,7 +272,7 @@ export function ProjectHistory({
           )}
         </div>
         <button type="button" class="inbox-link" aria-pressed={inbox} onClick={() => setFilter(inbox ? "all" : "attention")}>
-          <Inbox size={17} /> Needs attention <span>{needsInput}</span>
+          <Inbox size={17} /> Needs attention {needsInput > 0 && <span>{needsInput}</span>}
         </button>
         {(geminiReviews > 0 || gemini) && (
           <button type="button" class="inbox-link" aria-pressed={gemini}

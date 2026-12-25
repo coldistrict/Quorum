@@ -121,7 +121,18 @@ export function relativeTime(iso: string | null | undefined, now: number): strin
 }
 
 export function formatClock(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+export function seconds(ms: number): string {
+  if (ms > 0 && ms < 1000) return "<1s";
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+
+/** How long a running call has taken so far. */
+export function Timer({ start }: { start: string | number }) {
+  return <span class="timer">{useClock(() => seconds(Date.now() - new Date(start).getTime()), 1000)}</span>;
 }
 
 export function humanize(value: string): string {

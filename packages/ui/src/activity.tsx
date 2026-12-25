@@ -1,33 +1,17 @@
-import { useClock } from "./clock.ts";
 import { useState } from "preact/hooks";
-import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3 } from "lucide-preact";
-import { getPlanningLimits, type PlanningCallIdentity, type RunProjection } from "@collab/contracts";
+import { Activity, ArrowUpRight, ChevronRight, CirclePause } from "lucide-preact";
+import { getPlanningLimits, type PlanningCallIdentity, type PlanningReview, type RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "./history.ts";
-import { Markdown, PhaseTimeline } from "./planning-view.tsx";
+import { Markdown, PhaseTimeline, VERDICT } from "./planning-view.tsx";
 import { Sheet } from "./sheet.tsx";
 import { PHASE_NAME, ROLES, challengeLabel, planningStages, stillFinishing } from "./stages.ts";
-import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, humanize, modelLabel, planningModelInfo } from "./ui.tsx";
+import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, modelLabel, planningModelInfo, seconds, Timer } from "./ui.tsx";
 
 function callLabel(run: RunProjection, step: Step) {
   if (step.phase === "cross_review") return challengeLabel(run, step.key);
   const label = PHASE_NAME[step.phase] || (step.output as { title: string }).title;
   const revision = step.key.match(/(?:document|review):(\d+)/)?.[1];
   return revision && run.planning!.documents.length > 1 ? `${label} · v${revision}` : label;
-}
-
-function seconds(ms: number) {
-  if (ms > 0 && ms < 1000) return "<1s";
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
-}
-
-function Timer({ start }: { start: string }) {
-  const elapsed = useClock(() => seconds(Date.now() - Date.parse(start)), 1000);
-  return (
-    <span class="timer">
-      <Clock3 size={13} /> {elapsed}
-    </span>
-  );
 }
 
 function Contribution({
@@ -47,7 +31,7 @@ function Contribution({
     title?: string;
     body?: string;
     rationale?: string;
-    verdict?: string;
+    verdict?: PlanningReview["verdict"];
     objections?: { issue: string; correction: string }[];
   };
   const model = identity?.output as PlanningCallIdentity | undefined;
@@ -65,7 +49,7 @@ function Contribution({
             <ProviderMark role={step.role} />
             {PROVIDER_NAME[step.role]} · {label}
           </p>
-          <h2 id="contribution-title">{output.title || humanize(output.verdict || "Review")}</h2>
+          <h2 id="contribution-title">{output.title || (output.verdict ? VERDICT[output.verdict].label : "Review")}</h2>
         </div>
       }
     >

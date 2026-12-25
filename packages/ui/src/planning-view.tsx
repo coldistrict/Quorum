@@ -69,7 +69,7 @@ function markdownBlocks(lines: string[], depth: number): ComponentChildren[] {
       const rows: string[][] = [];
       while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim()) rows.push(row(lines[i++]!));
       blocks.push(
-        <div class="document-table" role="region" aria-label="Plan table" tabIndex={0}>
+        <div class="document-table" role="group" aria-label="Table" tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -191,7 +191,7 @@ function Section({ title, items, empty = "None recorded." }: { title: string; it
   );
 }
 
-const VERDICT: Record<PlanningReview["verdict"], { label: string; tone: string }> = {
+export const VERDICT: Record<PlanningReview["verdict"], { label: string; tone: string }> = {
   approved: { label: "Approved", tone: "ok" },
   revision_requested: { label: "Revision requested", tone: "warn" },
   disagreement: { label: "Disagreement", tone: "bad" },
@@ -356,7 +356,10 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
       {run.council && council}
       <section class="card document" aria-labelledby="document-heading">
         <header class="document-head">
-          <p class="eyebrow"><FileText size={15}/> {doc ? "Shared document" : "Workspace"}</p>
+          <p class="eyebrow">
+            <FileText size={15}/> Shared document
+            {doc && <small class="document-meta">Written by {PROVIDER_NAME[doc.author]} · {formatClock(doc.createdAt)}</small>}
+          </p>
           <h2 id="document-heading">
             {doc?.title ?? (run.completedAt ? "No completed document" : run.waitingForMemory ? "Waiting for memory" : run.actions.length ? "Waiting for your input" : heading)}
           </h2>
@@ -397,9 +400,13 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
                   ))}
                 </select>
               </label>
-              <small class="document-meta">
-                Written by {PROVIDER_NAME[doc.author]} · {formatClock(doc.createdAt)}
-              </small>
+              {!run.council && (!run.completedAt || historical) && (
+                <button type="button" class="btn btn-sm"
+                  onClick={() => setRevisionNumber(revisionNumber === doc.number ? null : doc.number)}>
+                  {historical ? "Back to latest" : revisionNumber === doc.number ? "Follow latest" : "Stay on this version"}
+                </button>
+              )}
+              <div class="document-actions">
               <button type="button" class="btn btn-sm" onClick={async () => {
                 const request = ++copyRequest.current;
                 let label = "Copied";
@@ -409,15 +416,10 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
                 catch { label = "Copy failed"; }
                 if (request === copyRequest.current) setCopy({ revision: doc.revision, label });
               }}>{copyLabel === "Copied" ? <Check size={14}/> : <Copy size={14}/>} {copyLabel || "Copy answer"}</button>
-              {!run.council && (!run.completedAt || historical) && (
-                <button type="button" class="btn btn-sm"
-                  onClick={() => setRevisionNumber(revisionNumber === doc.number ? null : doc.number)}>
-                  {historical ? "Back to latest" : revisionNumber === doc.number ? "Follow latest" : "Stay on this version"}
-                </button>
-              )}
               <button type="button" class="btn btn-sm" onClick={onExport}>
                 {Icon.download({ size: 15 })} {historical ? "Export latest Markdown" : "Export Markdown"}
               </button>
+              </div>
             </div>
             <div role="status" class={historical ? "revision-notice" : "sr-only"}>
               {historical && <p>Viewing version {doc.number}. Version {current?.number} is available. Feedback below applies to this version. Exports include the latest document and the full review history.</p>}
@@ -649,7 +651,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
           <h3>Reviews</h3>
           {p.reviews.map((r, i) => (
             <Diagnostic key={i} summary={<>
-                <ProviderMark role={r.reviewer} size="sm" /> {PROVIDER_NAME[r.reviewer]}: {humanize(r.verdict)} ·{" "}
+                <ProviderMark role={r.reviewer} size="sm" /> {PROVIDER_NAME[r.reviewer]}: {VERDICT[r.verdict].label} ·{" "}
                 <code>{r.revision.slice(0, 12)}</code>
             </>}>
               {() => <pre>{JSON.stringify(r, null, 2)}</pre>}

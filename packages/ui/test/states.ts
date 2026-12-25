@@ -102,21 +102,19 @@ check("a waiting review and a finished one stand completely still", async ({ pag
   assert.equal(await page.locator(".composer-dialog[open]").first().evaluate((dialog) => getComputedStyle(dialog, "::backdrop").backdropFilter), "none");
 });
 
-check("work in progress moves only what the compositor can move alone, and nothing when hidden", async ({ page, service, open, hide }) => {
+check("work in progress redraws only its clocks, and nothing when hidden", async ({ page, service, open, hide }) => {
   service.state.runs = [bothDrafting(), finishedRun("run_done")];
   await open();
   await page.waitForTimeout(300);
-  const moving = await animations(page);
-  assert.ok(moving.length > 0, "nothing shows that work is going on");
-  for (const { on, properties } of moving) {
-    assert.ok(properties.every((property) => ["opacity", "transform"].includes(property)), `${on} animates ${properties}`);
-  }
-  assert.ok((await timers(page)).includes(1000), "the elapsed time does not count");
+  // One animated dot cost ten times as much as both clocks together.
+  assert.deepEqual(await animations(page), []);
+  const clock = page.locator(".participant .timer").first();
+  const shown = await clock.textContent();
+  await expect(clock).not.toHaveText(shown!, { timeout: 2500 });
   await hide(true);
   assert.deepEqual(await animations(page), []);
   assert.deepEqual(await timers(page), []);
   await hide(false);
-  assert.ok((await animations(page)).length > 0);
   assert.ok((await timers(page)).includes(1000));
 });
 
@@ -135,7 +133,7 @@ check("both running calls are shown, each with its own time, and end one by one"
   await expect(page.locator(".now-line")).toContainText("Codex and Claude are writing independent drafts");
   await expect(page.locator(".now-line .provider-mark")).toHaveCount(2);
   await expect(page.locator(".phase-progress .active i.active")).toHaveCount(2);
-  await expect(page.locator(".run-item-status")).toHaveText("Codex and Claude · Independent drafts");
+  await expect(page.locator(".run-item-status")).toHaveText("Both · Independent drafts");
   await expect(rail.getByText("Some attempts have no saved response.")).toHaveCount(0);
 
   // Claude started last and finishes first; Codex keeps its place and time.
@@ -281,6 +279,39 @@ check("a draft that cannot be read is never replaced by an empty one", async ({ 
   broken = false;
   service.drop();
   await expect.poll(() => brief(page).inputValue(), { timeout: 8000 }).toBe("Keep me");
+});
+
+check("a save refused by an expired session is made again without another key", async ({ page, service, open }) => {
+  await open();
+  await page.waitForTimeout(500);
+  let expired = true;
+  service.state.answer = (method, path) => {
+    if (path === "/bootstrap") expired = false;
+    return expired && method === "POST" && path === "/api/ui-state" ? { status: 403, body: { error: "SESSION_INVALID_OR_EXPIRED" } } : undefined;
+  };
+  await brief(page).fill("The last words");
+  await expect.poll(() => (service.state.uiState as { goal?: string }).goal, { timeout: 8000 }).toBe("The last words");
+});
+
+check("the app's menu starts, finds and wakes", async ({ page, service, open }) => {
+  service.state.runs = [finishedRun("run_done", { heavy: false })];
+  await open();
+  const command = (name: string) => page.evaluate(`window.dispatchEvent(new CustomEvent("quorum-command", { detail: "${name}" }))`);
+  await command("new");
+  await expect(page.locator('.composer-dialog[open] textarea[name="goal"]')).toBeFocused();
+  await command("search");
+  const search = page.getByLabel("Search projects and tasks");
+  await expect(search).toBeFocused();
+  await expect(page.locator(".composer-dialog[open]")).toHaveCount(0);
+  const streams = () => service.state.requests.filter(({ path }) => path === "/api/events").length;
+  const before = streams();
+  // A finished review can have moved on while the Mac slept.
+  service.state.runs[0]!.seq++;
+  service.state.runs[0]!.goal!.goal = "Changed while asleep";
+  await command("wake");
+  await expect(page.locator("#run-goal-heading")).toContainText("Changed while asleep");
+  assert.equal(streams(), before + 1);
+  await expect(page.getByText(/Reconnecting/)).toHaveCount(0);
 });
 
 check("a brief too long to be kept as a draft says so", async ({ page, service, open }) => {

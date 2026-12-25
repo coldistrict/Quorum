@@ -119,8 +119,8 @@ try {
   assert.equal(c().packets.final!.route, "automatic");
   assert.deepEqual(checked, ["xhigh"]);
   await expect(page.getByLabel("Gemini JSON reply")).toHaveCount(0);
-  await expect(page.getByText(/New open critic note/)).toBeVisible();
-  await expect(page.getByText(/Gemini · disputed/)).toBeVisible();
+  await expect(page.getByText(/New in the final check/)).toBeVisible();
+  await expect(page.getByText(/Gemini · Disputed/)).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Last agreed version 2" })).toBeVisible();
   await fit(320);
   await fit(1440);
@@ -175,7 +175,7 @@ try {
   await fit(1440);
   await btn("Start collaboration").click();
   await expect(page.getByRole("status").filter({ hasText: "Last agreed version 2" })).toBeVisible();
-  await expect(page.getByText(/Gemini · disputed/)).toBeVisible();
+  await expect(page.getByText(/Gemini · Disputed/)).toBeVisible();
   const child = app.store.projection(new URL(page.url()).searchParams.get("run")!);
   assert.equal(child.council?.automatic, true);
   assert.equal(child.goal?.planningModels?.claude?.model, "claude-fable-5-2");
@@ -263,7 +263,7 @@ try {
     assert.deepEqual([recoveryCalls.length, recoverySends.length, connectionTests], [1, 1, 1]);
     await resume.click();
     await expect(recovery.getByText(/Last agreed version 2/)).toBeVisible();
-    await expect(recovery.getByText(/Gemini · disputed/)).toBeVisible();
+    await expect(recovery.getByText(/Gemini · Disputed/)).toBeVisible();
     assert.deepEqual(
       recoverySends.map((p) => p.phase),
       ["critique", "final"]

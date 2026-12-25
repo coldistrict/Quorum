@@ -1,6 +1,6 @@
 import { CouncilPanel, CouncilActivity } from "./council.tsx";
-import { ChevronRight, CornerDownRight, Layers, Radio } from "lucide-preact";
-import { DuetMark, projectName } from "./projects.tsx";
+import { CornerDownRight, Radio } from "lucide-preact";
+import { DuetMark } from "./projects.tsx";
 import { BriefHeader, Guide, HowItWorks } from "./brief.tsx";
 import { ActivityRail } from "./activity.tsx";
 import { appName, desktop } from "./desktop.ts";
@@ -15,7 +15,7 @@ import { Composer, ComposerDialog, type ComposerProps } from "./composer.tsx";
 import { describeError } from "./errors.ts";
 import type { LiveMessage } from "./execution.tsx";
 import { lazy, memo, useStable } from "./render.tsx";
-import { RunHeader } from "./run-header.tsx";
+import { RunContext, RunHeader } from "./run-header.tsx";
 import { mergeRun, pressureNote, type SystemState } from "./runs.ts";
 import { Sidebar } from "./sidebar.tsx";
 import { THEME_KEY, readTheme, type Theme } from "./theme.ts";
@@ -225,7 +225,8 @@ export function App() {
         setCreatorOpen(false);
         const box = () => document.querySelector<HTMLInputElement>('input[aria-label="Search projects and tasks"]');
         if (!box()?.offsetParent) document.querySelector<HTMLButtonElement>(".history-toggle")?.click();
-        setTimeout(() => box()?.focus(), 0);
+        // Selected, so that typing starts a new search.
+        setTimeout(() => { box()?.focus(); box()?.select(); }, 0);
       } else if (name === "export") exportCommand.current();
     };
     window.addEventListener("quorum-command", handle);
@@ -554,12 +555,10 @@ export function App() {
       <main class="main" id="main-content" tabIndex={-1}>
         <div class="main-inner">
           <div class="workspace-bar">
-            <div class="breadcrumb">
-              <Layers size={16} aria-hidden="true"/> <span>Workspace</span><ChevronRight size={14} aria-hidden="true"/>
-              {selected ? <span aria-label="Collaboration project"><strong title={selected.goal?.workspace}>{projectName(selected)}</strong></span> : <strong>New collaboration</strong>}
-            </div>
+            {selected && <RunContext run={selected}/>}
             {!legacyDemo && <Guide/>}
-            <span class={connected ? "stream-badge" : "stream-badge stale"}><Radio size={15}/>{connected ? "Live" : "Connecting"}</span>
+            {/* In the Mac app this goes without saying; the banner below reports a lost connection. */}
+            {!desktop && <span class={connected ? "stream-badge" : "stream-badge stale"}><Radio size={15}/>{connected ? "Live" : "Connecting"}</span>}
           </div>
           {ready && !connected && <div role="status" class="banner banner-warn">Reconnecting to the local service. Progress may be out of date.</div>}
           {notice ? (

@@ -267,7 +267,7 @@ export function Composer(props: ComposerProps) {
           {Icon.lock({ size: 13 })}
           {legacyDemo
             ? "Both providers must prove a subscription billing route before any model turn starts."
-            : `Read-only sources. ${appName} checks each subscription before use.`}
+            : <span>Read-only sources. <span class="footnote-more">{appName} checks each subscription before use.</span></span>}
         </small>
         <div class="composer-submit">
           <button class="btn btn-primary btn-lg" type="submit" disabled={!ready || submitting || workspacePickerOpen}>
