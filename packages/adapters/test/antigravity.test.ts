@@ -458,6 +458,10 @@ it("audits all supported metadata sites and one guarded stdin-only agent site", 
     lister.replace('execFileSync("/bin/ps"', "execFileSync(command"),
     lister.replace("execFileSync, type ChildProcess", "execFileSync, spawn, type ChildProcess"),
     lister + '\nconst run = execFileSync;',
+    lister.replace('promisify(execFile)("/bin/ps"', 'promisify(execFile)("agy"'),
+    lister.replace('promisify(execFile)("/bin/ps"', "promisify(execFile)(command"),
+    lister + '\nconst run = promisify(execFile);',
+    lister + '\nexecFile("/bin/ps");',
     lister + '\nconst p = require("child_process");'
   ]) {
     expect(() => auditAntigravity("processes.ts", bad)).toThrow();

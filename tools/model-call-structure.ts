@@ -29,16 +29,22 @@ function auditProcessLister(tree: ts.SourceFile, forbid: () => never) {
       if (ts.isImportDeclaration(parent)) {
         const bindings = parent.importClause?.namedBindings;
         if (!bindings || !ts.isNamedImports(bindings) || bindings.elements.some((x) => !x.isTypeOnly &&
-          (x.propertyName || x.name.text !== "execFileSync"))) forbid();
+          (x.propertyName || !["execFile", "execFileSync"].includes(x.name.text)))) forbid();
       } else if (!ts.isCallExpression(parent) || !/^dc\.(?:un)?subscribe$/.test(parent.expression.getText(tree))) forbid();
     }
-    if (ts.isIdentifier(node) && node.text === "execFileSync" && !ts.isImportSpecifier(node.parent)) {
-      const call = node.parent;
-      if (!ts.isCallExpression(call) || call.expression !== node) return forbid();
+    if (ts.isIdentifier(node) && ["execFile", "execFileSync"].includes(node.text) && !ts.isImportSpecifier(node.parent)) {
+      // Without waiting: `promisify(execFile)`, called on the spot.
+      let runner: ts.Node = node;
+      if (node.text === "execFile") {
+        runner = node.parent;
+        if (!ts.isCallExpression(runner) || runner.arguments[0] !== node || runner.expression.getText(tree) !== "promisify") return forbid();
+      }
+      const call = runner.parent;
+      if (!ts.isCallExpression(call) || call.expression !== runner) return forbid();
       const command = call.arguments[0];
       if (!command || !ts.isStringLiteral(command) || !tools.has(command.text)) forbid();
     }
-    if (ts.isIdentifier(node) && ["spawn", "spawnSync", "execFile", "exec", "execSync", "fork"].includes(node.text) &&
+    if (ts.isIdentifier(node) && ["spawn", "spawnSync", "exec", "execSync", "fork"].includes(node.text) &&
         !ts.isPropertyAccessExpression(node.parent)) forbid();
     ts.forEachChild(node, visit);
   }
