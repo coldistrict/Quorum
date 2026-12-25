@@ -282,10 +282,13 @@ function AgentLane({
 
 function ActionDrawer({
   actions,
+  heldForMemory,
   onRetry,
   onAction,
 }: {
   actions: ActionCard[];
+  /** The pause will be lifted without the person. */
+  heldForMemory?: boolean | undefined;
   onRetry: (agent: ProviderRole) => void;
   onAction: (card: ActionCard, label: string, details?: string) => void;
 }) {
@@ -302,12 +305,18 @@ function ActionDrawer({
           {Icon.message({ size: 18 })}
         </span>
         <div>
-          <p class="eyebrow">Paused for you</p>
+          <p class="eyebrow">{heldForMemory ? "Paused for memory" : "Paused for you"}</p>
           <h2 id="actions-heading">
-            Your input is needed{actions.length > 1 ? ` (${actions.length})` : ""}
+            {heldForMemory ? "This continues by itself" : `Your input is needed${actions.length > 1 ? ` (${actions.length})` : ""}`}
           </h2>
         </div>
       </div>
+      {heldForMemory ? (
+        <p role="status">
+          Your Mac is low on memory. {appName} continues this review once memory has been free for a while, so you
+          can leave it. You can also retry now or cancel. If you quit {appName} first, press Retry next time.
+        </p>
+      ) : null}
       {!actions.length ? <p>No user action is currently required.</p> : null}
       {actions.map((action) => (
         <article key={action.id} class="action-card">
@@ -2209,7 +2218,7 @@ export function App() {
                 setSelectedRunId(selected.goal!.continuation!.runId);
               }}><CornerDownRight size={14}/> Continued from {runs.find(r => r.runId === selected.goal?.continuation?.runId)?.planning?.documents.at(-1)?.title || "an earlier answer"}</button>}
               {selected.actions.length ? (
-                <ActionDrawer actions={selected.actions} onRetry={retryPreflight} onAction={decideAction} />
+                <ActionDrawer actions={selected.actions} heldForMemory={selected.waitingForMemory} onRetry={retryPreflight} onAction={decideAction} />
               ) : null}
               {selected.planning ? (
                 <div class="study">

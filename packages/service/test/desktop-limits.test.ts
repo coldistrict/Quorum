@@ -229,6 +229,20 @@ describe("memory pressure", () => {
     expect(server.calls()).toHaveLength(7);
   }, 30_000);
 
+  it("continues by itself once memory has stayed normal", async () => {
+    let reading: ResourceSample["memoryPressure"] = "unknown";
+    const server = app({ memoryPressure: async () => reading, memoryHoldTiming: { settleMs: 1_000, maxMs: 1_000 } });
+    const id = server.coordinator.createRun({ goal: "Plan", planningModels: models });
+    await expect.poll(() => server.store.projection(id).actions[0]?.title, { timeout: 10_000 })
+      .toBe("Planning paused for system resources");
+    expect(server.coordinator.activeCount()).toBe(1);
+    reading = "green";
+    // The real sampler notices within five seconds; nobody presses anything.
+    await done(server, id);
+    expect(server.calls()).toHaveLength(7);
+    expect(server.coordinator.activeCount()).toBe(0);
+  }, 30_000);
+
   it("takes the more cautious reading and pauses on unknown only when asked", () => {
     expect(parseKernelPressureLevel("4\n")).toBe("red");
     expect(parseKernelPressureLevel("")).toBe("unknown");

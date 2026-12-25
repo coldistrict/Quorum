@@ -392,6 +392,13 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
       };
       break;
     case "resume_scheduled":
+      // Work that paused for memory and continued by itself. Not a person's
+      // decision, so it is not recorded as one.
+      if (payload.reason === "resources_recovered" && payload.cardId) {
+        next.actions = next.actions.filter((action) => action.id !== payload.cardId);
+        next.state = "negotiating";
+      }
+      break;
     case "retry_scheduled":
     case "verification_run":
     case "exported":

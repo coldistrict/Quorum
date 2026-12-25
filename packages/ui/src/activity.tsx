@@ -245,7 +245,7 @@ export function ActivityRail({
               {!connected
                 ? "Waiting for updates"
                 : paused
-                  ? "Waiting for you"
+                  ? run.waitingForMemory ? "Waiting for memory" : "Waiting for you"
                   : now || (calls ? "Preparing the next step" : "Checking both subscriptions")}
             </strong>
             {working && next && !decidingRound && (

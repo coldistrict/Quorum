@@ -291,7 +291,11 @@ export function PhaseTimeline({ run }: { run: RunProjection }) {
           </li>
         ))}
       </ol>
-      {finished ? null : waiting ? (
+      {finished ? null : run.waitingForMemory ? (
+        <p class="timeline-now timeline-now-waiting">
+          {Icon.message({ size: 14 })} Waiting for memory. This continues by itself; no provider call is running.
+        </p>
+      ) : waiting ? (
         <p class="timeline-now timeline-now-waiting">
           {Icon.message({ size: 14 })} Waiting for your action below. No provider call is running.
         </p>
@@ -500,7 +504,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
         <header class="document-head">
           <p class="eyebrow"><FileText size={15}/> {doc ? "Shared document" : "Workspace"}</p>
           <h2 id="document-heading">
-            {doc?.title ?? (run.completedAt ? "No completed document" : run.actions.length ? "Waiting for your input" : heading)}
+            {doc?.title ?? (run.completedAt ? "No completed document" : run.waitingForMemory ? "Waiting for memory" : run.actions.length ? "Waiting for your input" : heading)}
           </h2>
           {!doc && !run.completedAt ? null : <div class="planning-status" aria-label="Document status">
             <Fact label="Result" tone={resultTone}>
@@ -607,7 +611,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
             {run.completedAt ? (
               <p>This collaboration ended before a document was produced. Its messages and diagnostics are available below. Start a new collaboration to try again.</p>
             ) : run.actions.length || run.state === "paused" ? (
-              <p>The document will appear here after collaboration resumes. {run.actions.length ? "Resolve the request above to continue." : "The collaboration is currently paused."}</p>
+              <p>The document will appear here after collaboration resumes. {run.waitingForMemory ? "It continues once your Mac has memory free." : run.actions.length ? "Resolve the request above to continue." : "The collaboration is currently paused."}</p>
             ) : !connected ? (
               <p>{appName} will refresh the latest activity when the connection returns.</p>
             ) : run.state === "preflight_blocked" ? (

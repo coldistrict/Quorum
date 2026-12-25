@@ -44,6 +44,10 @@ export interface PlanningOptions {
   resourceReason?: () => string | null;
   /** Used by the Council runner, which takes its turn like any review. */
   slot?: import("./review-slot.ts").ReviewSlot;
+  /** Told about a memory pause before its card is saved. */
+  onMemoryPause?: (runId: string, cardId: string) => void;
+  /** Used by the Council runner to wait for memory without recording a pause. */
+  memory?: import("./memory-hold.ts").MemoryHold;
   onCodexServerRequest?: (runId: string, message: import("@collab/adapters/codex-client").JsonRpcMessage) => Promise<unknown>;
 }
 const string = { type: 'string' };
@@ -325,7 +329,11 @@ export class PlanningRunner {
         // rejection reason instead of ending the whole collaboration.
         for (let attempt = 1; ; attempt++) {
           current = this.store.projection(runId);
-          if (this.options.admitWork && !this.options.admitWork()) this.card(runId, { id: `resource_${randomUUID()}`, kind: 'needs_input', title: 'Planning paused for system resources', body: `Memory pressure currently prevents new provider work. Completed work is saved.${this.options.resourceReason?.() ? ` (${this.options.resourceReason()})` : ''}`, actions: ['Retry collaboration','Cancel'] });
+          if (this.options.admitWork && !this.options.admitWork()) {
+            const cardId = `resource_${randomUUID()}`;
+            this.options.onMemoryPause?.(runId, cardId);
+            this.card(runId, { id: cardId, kind: 'needs_input', title: 'Planning paused for system resources', body: `Memory pressure currently prevents new provider work. Completed work is saved.${this.options.resourceReason?.() ? ` (${this.options.resourceReason()})` : ''}`, actions: ['Retry collaboration','Cancel'] });
+          }
           if (entry.controller.signal.aborted) throw new Error('PLANNING_CANCELLED_OR_TIMED_OUT');
           const p = current.planning!;
           const optional = phase === 'cross_review' && (content as { round: number }).round > 1;

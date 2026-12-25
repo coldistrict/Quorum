@@ -31,7 +31,7 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
           Version {effectivePlanning(run)!.documents[0]!.number} · Both approved ·{" "}
           {run.goal!.completionEvidence.length ? "Requirements met" : "No requirements"}
         </small>
-        <p role="status">{councilLabel(c)}</p>
+        <p role="status">{run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
         <p>
           {c.attempts.length} of 9 calls reserved · {Math.ceil(c.usedMs / 1000)} of 3,600 seconds used
         </p>
@@ -360,10 +360,15 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
               </a>
             )}
           </div>
+          {run.waitingForMemory && (
+            <p role="status">
+              Your Mac is low on memory. {appName} continues this review by itself once memory is free.
+            </p>
+          )}
           {c && (
             <>
               <p role="status" class="council-state">
-                <strong>{councilLabel(c)}</strong> · Last agreed version {doc!.number} · Both approved ·{" "}
+                <strong>{run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</strong> · Last agreed version {doc!.number} · Both approved ·{" "}
                 {run.goal!.completionEvidence.length ? "Requirements met" : "No requirements"}
               </p>
               {c.automatic && (

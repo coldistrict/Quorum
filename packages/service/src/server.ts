@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { ReviewSlot } from "./review-slot.ts";
+import { MemoryHold, type MemoryHoldTiming } from "./memory-hold.ts";
 import { createHash } from "node:crypto";
 import { dirname, extname, join, normalize } from "node:path";
 import { URL } from "node:url";
@@ -110,6 +111,8 @@ export interface CollabServerOptions {
   pauseOnUnknownPressure?: boolean;
   /** A reason to start nothing at all, such as a helper that would not stop. */
   holdReason?: () => string | null;
+  /** Shortened only by tests and simulated verification. */
+  memoryHoldTiming?: MemoryHoldTiming;
   /** Verification only: stands in for the system's memory reading. */
   memoryPressure?: () => Promise<ResourceSample["memoryPressure"]>;
   /** The user's installed Gemini runtime, when there is no checkout copy. */
@@ -274,6 +277,7 @@ export function createCollabServer(options: CollabServerOptions) {
         options.pauseOnUnknownPressure ? settleMemoryPressure : undefined,
       )
     : undefined;
+  const memory = new MemoryHold(options.memoryHoldTiming);
   void refreshMemoryPressure();
   const memoryPressureInterval = setInterval(() => {
     void refreshMemoryPressure();
@@ -288,6 +292,7 @@ export function createCollabServer(options: CollabServerOptions) {
       eventLoopLagMs: Math.max(0, now - expectedResourceTick),
     });
     expectedResourceTick = now + 1_000;
+    memory.check(state.admitHeavyWork && !options.holdReason?.());
     // Edge-detected inside the adviser service; this is the existing sampler,
     // not a new poll loop.
     advisorService.noteResourceState({
@@ -344,6 +349,7 @@ export function createCollabServer(options: CollabServerOptions) {
       ...projection,
       ...(projection.council ? {planning:effectivePlanning(projection)} : {}),
       ...(slot?.waiting(runId) ? { queued: true } : {}),
+      ...(memory.has(runId) ? { waitingForMemory: true } : {}),
       overhead: composeOverheadView(projection, store.usageRecords(runId)),
     };
   }
@@ -385,6 +391,7 @@ export function createCollabServer(options: CollabServerOptions) {
   const coordinator = new Coordinator(store, {
     ...(options.planningOnly ? { planningOnly: true } : {}),
     ...(slot ? { slot } : {}),
+    memory,
     ...(options.critic ? {critic:options.critic} : options.planning?.portFactory ? {} :
       options.desktop && !options.antigravityBinary ? {critic:geminiNotSetUp} : {
       critic:antigravity(result => {

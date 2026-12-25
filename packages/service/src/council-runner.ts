@@ -235,7 +235,7 @@ export class CouncilRunner {
       check(this.critic);
       if (this.options.admitWork?.() === false) {
         // Short of memory is a reason to wait, not to fail the review.
-        this.append(run, "council_paused", "coordinator", { stage: phase });
+        if (!this.holdForMemory(run.runId, resumed)) this.append(run, "council_paused", "coordinator", { stage: phase });
         return;
       }
       const info = await this.critic.inspect(effort);
@@ -260,6 +260,7 @@ export class CouncilRunner {
       // can authorize rechecking before a final send, with the original binding.
       if ((phase === "critique" || resumed) && !info.synthetic?.passed) {
         const beforeTest = Date.now();
+        if (this.options.admitWork?.() === false && this.holdForMemory(run.runId, resumed)) return;
         check(this.options.admitWork?.() !== false && this.store.projection(run.runId).seq === run.seq);
         issue = "connection";
         // A crash during this separate subscription call is uncertain, unlike
@@ -279,7 +280,7 @@ export class CouncilRunner {
         issue = "readiness";
         check((await this.ready(effort)) === info.fingerprint);
       } else check(info.synthetic?.passed && info.synthetic.model === packet.model);
-      check(Date.now() - started < ATTEMPT_MS && this.options.admitWork?.() !== false);
+      check(Date.now() - started < ATTEMPT_MS && (this.options.memory || this.options.admitWork?.() !== false));
     } catch {
       if (!signal.aborted) this.append(run, "council_finished", "coordinator", { outcome: "failed", issue });
       return;
@@ -452,6 +453,23 @@ export class CouncilRunner {
     return this.active.size;
   }
 
+  /**
+   * Leaves the history as it is and continues once memory is back. Nothing has
+   * been sent for the next stage yet, and the Gemini call rechecks its session.
+   */
+  private holdForMemory(id: string, resumed: boolean) {
+    const { memory } = this.options;
+    if (!memory) return false;
+    memory.hold(id, this.store.projection(id).council!.attempts.length, () => {
+      const run = this.store.projection(id);
+      if (run.completedAt || run.council?.paused) return;
+      this.start(id, undefined, resumed, true);
+      this.options.publish?.(id);
+    });
+    this.options.publish?.(id);
+    return true;
+  }
+
   async close() {
     for (const work of this.active.values()) work.controller.abort();
     await Promise.all([...this.active.values()].map((w) => w.done));
@@ -498,6 +516,8 @@ export class CouncilRunner {
       if ((stage === "critique" || stage === "final") && packet?.route !== "automatic") {
         if (!c.automatic || packet) return;
         preflightStarted = await this.prepareAutomatic(run, stage, outer, resumed);
+        // Held for memory: nothing was recorded, so give up the turn here.
+        if (this.options.memory?.has(id)) return;
         continue;
       }
       if (capacity(c, stage)) {
@@ -505,7 +525,7 @@ export class CouncilRunner {
         return;
       }
       if (this.options.admitWork?.() === false) {
-        this.append(run, "council_paused", "coordinator", { stage });
+        if (!this.holdForMemory(id, resumed)) this.append(run, "council_paused", "coordinator", { stage });
         return;
       }
       const role = councilRole(stage);

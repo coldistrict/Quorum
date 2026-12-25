@@ -100,7 +100,8 @@ export function ProjectHistory({
   const gemini = filter === "gemini";
   const geminiReviews = runs.filter(hasGeminiSession).length;
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const attention = (run:RunProjection) => run.actions.length > 0 || (run.council && run.state === "waiting_user");
+  const attention = (run:RunProjection) => !run.waitingForMemory &&
+    (run.actions.length > 0 || Boolean(run.council && run.state === "waiting_user"));
   const needsInput = runs.filter(attention).length;
   const groups = useMemo(() => {
     const query = search.trim();
@@ -250,7 +251,7 @@ export function ProjectHistory({
                             </small>}
                             <span class="run-item-meta">
                               <span class={`run-item-status tone-${status.tone}`}>
-                                {run.actions.length > 0 ? (
+                                {run.actions.length > 0 && !run.waitingForMemory ? (
                                   <CircleHelp size={12} />
                                 ) : (
                                   <span class="status-dot" aria-hidden="true" />

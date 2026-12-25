@@ -1,4 +1,5 @@
 import type { ReviewSlot } from "./review-slot.ts";
+import type { MemoryHold } from "./memory-hold.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, statSync, mkdirSync } from "node:fs";
 import { dirname, join, extname, isAbsolute, relative, resolve } from "node:path";
@@ -99,6 +100,8 @@ export interface CoordinatorOptions {
   planningOnly?: boolean;
   /** Present when reviews take turns. */
   slot?: ReviewSlot;
+  /** Continues reviews that paused for memory, once it is free again. */
+  memory?: MemoryHold;
   resourceState?: () => {
     degraded: boolean;
     serializeAgents: boolean;
@@ -143,7 +146,8 @@ export class Coordinator {
       codexBinary: options.codexBinary, ...(options.environment ? {environment:options.environment}:{}),
       publish:id => options.publish?.(id), admitWork:() => options.resourceState?.().admitHeavyWork ?? true,
       ...options.planning,
-      ...(options.slot ? { slot: options.slot } : {})
+      ...(options.slot ? { slot: options.slot } : {}),
+      ...(options.memory ? { memory: options.memory } : {})
     },options.critic);
     this.recoverPersistedWaits();
   }
@@ -400,6 +404,8 @@ export class Coordinator {
       throw new Error("ACTION_DETAILS_REQUIRED");
     }
     if (!card.actions.includes(label)) throw new Error('ACTION_NOT_OFFERED');
+    // The person has taken over from the automatic resume.
+    this.options.memory?.release(runId);
     const nativeInput = this.pendingInputs.get(cardId);
     if (nativeInput && label === 'Answer') {
       if (nativeInput.runId !== runId) throw new Error('ACTION_RUN_MISMATCH');
@@ -561,6 +567,7 @@ export class Coordinator {
     const projection = this.store.projection(runId);
     if (!projection.goal) throw new Error("RUN_NOT_FOUND");
     if (projection.completedAt) throw new Error("RUN_ALREADY_TERMINAL");
+    this.options.memory?.release(runId);
     if (projection.goal.workflow === "council") return this.council.cancel(runId);
     await this.stopActiveRun(runId);
     const reconciled = this.store.projection(runId);
@@ -580,9 +587,24 @@ export class Coordinator {
     this.options.publish?.(runId);
   }
 
-  /** Reviews with provider work in progress. Waiting cards don't count. */
+  /**
+   * Reviews with work in progress or about to continue by itself. Cards that
+   * wait for the person don't count.
+   */
   activeCount(): number {
-    return (this.planningRunner?.activeCount ?? 0) + this.council.activeCount;
+    return (this.planningRunner?.activeCount ?? 0) + this.council.activeCount + (this.options.memory?.size ?? 0);
+  }
+
+  private holdPlanning(runId: string, cardId: string): void {
+    const { codex, claude } = this.store.projection(runId).budgets.provider;
+    this.options.memory?.hold(runId, codex.consumed + claude.consumed, () => {
+      const run = this.store.projection(runId);
+      if (this.shuttingDown || run.completedAt || !run.actions.some((card) => card.id === cardId)) return;
+      this.append({ runId, actor: "system", type: "resume_scheduled", idempotencyKey: `memory-resume:${cardId}`,
+        payload: { cardId, reason: "resources_recovered" } });
+      this.options.publish?.(runId);
+      void this.runReal(runId, true);
+    });
   }
 
   async shutdown(): Promise<void> {
@@ -591,7 +613,7 @@ export class Coordinator {
     await Promise.all([this.planningRunner?.close(), this.council.close()]);
   }
   private planner(): PlanningRunner {
-    return this.planningRunner ??= new PlanningRunner(this.store, { codexBinary: this.options.codexBinary, ...(this.options.environment ? { environment: this.options.environment } : {}), publish: id => this.options.publish?.(id), admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true, resourceReason: () => this.options.resourceState?.().reason ?? null, onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message), ...this.options.planning, ...(this.options.planningOnly ? { subscriptionOnly: true } : {}) });
+    return this.planningRunner ??= new PlanningRunner(this.store, { codexBinary: this.options.codexBinary, ...(this.options.environment ? { environment: this.options.environment } : {}), publish: id => this.options.publish?.(id), admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true, resourceReason: () => this.options.resourceState?.().reason ?? null, onMemoryPause: (id, cardId) => this.holdPlanning(id, cardId), onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message), ...this.options.planning, ...(this.options.planningOnly ? { subscriptionOnly: true } : {}) });
   }
   private async stopActiveRun(runId: string): Promise<void> {
     for (const [id, wait] of this.pendingInputs) if (wait.runId === runId) { this.pendingInputs.delete(id); wait.resolve({ answers: Object.fromEntries(wait.questions.map(q => [q.id, { answers: ['User cancelled the run. Stop.'] }])) }); }
