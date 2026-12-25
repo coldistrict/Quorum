@@ -1,6 +1,9 @@
 import { describe,it,expect,vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { checkCodexContract, checkProjectContract, observeRuntime } from '../src/runtime.ts';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkCodexContract, checkProjectContract, observeRuntime, fileHash } from '../src/runtime.ts';
 import { modelCallStructure } from '../../../tools/model-call-structure.ts';
 import { evaluateCodexPreflight, evaluateClaudePreflight } from '../src/policy.ts';
 import { ClaudeAgentAdapter, parseClaudeBillingUsage } from '../src/claude-adapter.ts';
@@ -14,6 +17,16 @@ describe('measured runtime compatibility and billing diagnostics',()=>{
     expect(checkCodexContract(schema)).toEqual([]);delete schema.definitions.TurnStartParams.properties.outputSchema;expect(checkCodexContract(schema)).toContain('turn/start structured output and input');
   });
   it('does not report a missing runtime as a successful pin check',async()=>{const r=await observeRuntime('codex','/missing/runtime');expect(r.versionMatches).toBe(false);expect(r.schemaMatches).toBe(false);expect(r.trace.join()).toContain('runtime probe');});
+  it('hashes every byte of a program read in pieces',async()=>{
+    const folder=mkdtempSync(join(tmpdir(),'runtime-hash-'));
+    try {
+      const program=join(folder,'program');
+      const bytes=Buffer.alloc(500_003,'x');bytes.write('end',500_000);
+      writeFileSync(program,bytes);
+      expect(await fileHash(program)).toBe(createHash('sha256').update(bytes).digest('hex'));
+      await expect(fileHash(join(folder,'missing'))).rejects.toThrow('ENOENT');
+    } finally { rmSync(folder,{recursive:true,force:true}); }
+  });
   it('recognizes actual invocations and ignores turn/started notification data',()=>{
     expect(modelCallStructure('if (method === "turn/started") notify();')).toMatchObject({turnStarts:0,turnLiterals:0});
     expect(modelCallStructure('return this.request("turn/start", {});')).toMatchObject({turnStarts:1,turnLiterals:1});

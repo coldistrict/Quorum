@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import pins from '../../../pin-manifest.json' with { type: 'json' };
 export const codexBinary = pins.codex.binary;
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -14,6 +15,13 @@ export async function readClaudeSdkManifest() {
   return JSON.parse(await readFile(new URL('./package.json', entry), 'utf8'));
 }
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+// Provider programs are hundreds of megabytes. Read them in pieces, so checking
+// one does not hold it all in memory.
+export async function fileHash(path: string): Promise<string> {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  return digest.digest('hex');
+}
 function canonical(x: any): any { return Array.isArray(x) ? x.map(canonical) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canonical(x[k])])) : x; }
 export interface RuntimeObservation { versionMatches: boolean; schemaMatches: boolean; sdkMatches: boolean; version: string; schemaHash?: string; sdkVersion?: string; trace: string[] }
 const cache = new Map<string, RuntimeObservation>();
@@ -59,7 +67,7 @@ export async function observeRuntime(provider: 'codex' | 'claude', binary: strin
       } finally { await rm(dir, { recursive: true, force: true }); }
     } else {
       const sdk = await readClaudeSdkManifest();
-      const cliHash = hash(await readFile(binary));
+      const cliHash = await fileHash(binary);
       result = { version, sdkVersion: sdk.version, versionMatches: version.split(' ')[0] === pins.claude.bundledCliVersion && cliHash === pins.claude.bundledCliSha256, sdkMatches: sdk.version === pins.claude.sdkVersion, schemaMatches: true, trace: [`installed ${version}`, `SDK ${sdk.version}`, `CLI SHA-256 ${cliHash}`] };
     }
     cache.set(key, result); return result;
