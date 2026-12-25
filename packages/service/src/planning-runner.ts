@@ -233,6 +233,25 @@ class ProviderClock {
   }
 }
 
+const TICK_MS = 15_000;
+const ASLEEP_MS = 60_000;
+/**
+ * The time without any the Mac spent asleep, which Date.now() includes. Closing
+ * the lid must not use up a review's time limit. A running review reads this
+ * every few seconds, so a much longer gap was sleep or a change of the clock.
+ */
+class AwakeClock {
+  private last = Date.now();
+  private skipped = 0;
+  now(): number {
+    const time = Date.now();
+    const gap = time - this.last;
+    if (gap < 0 || gap > ASLEEP_MS) this.skipped += gap;
+    this.last = time;
+    return time - this.skipped;
+  }
+}
+
 /** What one review needs while it runs. */
 interface Session {
   runId: string;
@@ -240,7 +259,9 @@ interface Session {
   cwd: string;
   port: PlanningPort;
   signal: AbortSignal;
+  /** On the awake clock, like every other time in a session. */
   deadline: number;
+  awake: AwakeClock;
   author: ProviderRole;
   clock: ProviderClock;
 }
@@ -406,12 +427,16 @@ export class PlanningRunner {
       }
       const subscriptionOnly = !!goal.autoCouncil || !!this.options.subscriptionOnly;
       const port = entry.port = this.options.portFactory?.(runId, cwd) ?? realPlanningPort({ ...this.options, subscriptionOnly, ...(goal.planningModels ? { models: goal.planningModels } : {}) }, cwd, goal.planningProfile);
-      const deadline = Date.now() + remainingMs;
-      timer = setTimeout(() => {
+      const awake = new AwakeClock();
+      const deadline = awake.now() + remainingMs;
+      const watch = () => {
+        const left = deadline - awake.now();
+        if (left > 0) { timer = setTimeout(watch, Math.min(left, TICK_MS)); return; }
         entry.controller.abort(new Error('PLANNING_TIME_LIMIT'));
         // The finally block awaits the same promise and propagates cleanup errors.
         void closePort(entry).catch(() => {});
-      }, remainingMs);
+      };
+      watch();
       const preflight = await port.preflight();
       if (entry.controller.signal.aborted) throw new Error('PLANNING_TIME_LIMIT');
       for (const role of PROVIDER_ROLES) {
@@ -421,7 +446,7 @@ export class PlanningRunner {
       }
       if (!executeModels || !PROVIDER_ROLES.every(role => preflight[role].ok && (!subscriptionOnly || preflight[role].billing.route === 'subscription_allowance'))) return;
       const session: Session = {
-        runId, goal, cwd, port, deadline, signal: entry.controller.signal,
+        runId, goal, cwd, port, deadline, awake, signal: entry.controller.signal,
         author: this.options.synthesisRole ?? 'codex', clock: new ProviderClock(),
       };
       for (;;) {
@@ -528,7 +553,7 @@ export class PlanningRunner {
     // A rewrite after clarification is required. Never finalize an old
     // answer as if it incorporated the new information.
     const optionalRevision = deep && call.phase === 'revision' && hasCurrentDraft;
-    if ((optional || optionalRevision) && Date.now() + estimatedDuration(p, stages, together) >= s.deadline) throw RESERVE_TIME;
+    if ((optional || optionalRevision) && s.awake.now() + estimatedDuration(p, stages, together) >= s.deadline) throw RESERVE_TIME;
     verifyProjectFolder(s.cwd);
   }
 
@@ -555,7 +580,7 @@ export class PlanningRunner {
       this.append(runId, 'coordinator', 'worker_started', { role, activity });
       this.append(runId, 'coordinator', 'work_claimed', { role, chargeBudget: true, activity, key, attemptId, ...(rejected ? { repairOf: rejected.attemptId } : {}) });
       const sessionTitle = planningSessionTitle(goal.goal, runId, phase, content, attempt);
-      const begin = Date.now();
+      const begin = s.awake.now();
       s.clock.start(begin);
       let response: PlanningResponse | undefined;
       let failure: unknown;
@@ -569,7 +594,7 @@ export class PlanningRunner {
         });
       } catch (error) { failure = error; }
       // Nothing below waits, so the records of two calls never interleave.
-      const end = Date.now();
+      const end = s.awake.now();
       const durationMs = Math.max(0, end - begin);
       const elapsedMs = s.clock.stop(end);
       const run = this.store.projection(runId);

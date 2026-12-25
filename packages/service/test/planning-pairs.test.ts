@@ -566,6 +566,34 @@ describe('the time limit', () => {
     expect(r.cards[0]?.title).toBe('Planning time limit reached');
   });
 
+  it('leaves out the time the Mac was asleep, whatever is noticed first after waking', async () => {
+    for (const first of ['the reply', 'the timer']) {
+      vi.useFakeTimers();
+      const r = rig({ profile: 'standard', run: { stopConditions: { maxDurationMinutes: 12 } } });
+      const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+      r.start();
+      await tick(0);
+      const [codex, claude] = r.calls;
+      await tick(3 * minutes);
+      vi.setSystemTime(Date.now() + 8 * 60 * minutes);
+      if (first === 'the timer') await tick(20_000);
+      // Sleep usually costs the connection. The person can still continue.
+      codex!.fail('NETWORK_DOWN'); claude!.fail('NETWORK_DOWN');
+      await tick(0);
+      expect(r.cards[0]?.actions).toEqual(['Retry collaboration', 'Cancel']);
+      expect(planningElapsedMs(r.run.planning!) / minutes).toBeCloseTo(3, 0);
+      await r.retry();
+      await tick(0);
+      expect(r.keys()).toHaveLength(4);
+      // The rest of the limit still applies.
+      await tick(8 * minutes);
+      expect(r.cards).toEqual([]);
+      await tick(1.5 * minutes);
+      expect(r.cards[0]?.title).toBe('Planning time limit reached');
+      vi.useRealTimers();
+    }
+  });
+
   it('adds up the calls of a history recorded one call at a time', () => {
     const step = (durationMs: number, elapsedMs?: number) => ({ key: 'k', role: 'codex' as const, phase: 'usage', output: null, durationMs, ...(elapsedMs === undefined ? {} : { elapsedMs }), usage: { input: 0, cachedInput: 0, output: 0, reasoning: 0 }, usageComplete: true });
     expect(planningElapsedMs({ steps: [step(5), step(7), { ...step(100), phase: 'proposal' }] })).toBe(12);
