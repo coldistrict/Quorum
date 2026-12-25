@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import type { ProviderRole, RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "../src/history.ts";
-import { planningStages, stillFinishing } from "../src/stages.ts";
+import { planningElapsedMs } from "@collab/contracts";
+import { bodyText } from "../src/actions.tsx";
+import { challengeLabel, completedRounds, planningStages, stillFinishing } from "../src/stages.ts";
 import { bothDrafting, callSteps, draft, finishedRun, planningRun, review, roles, step, waitingRun, working } from "./projections.ts";
 
 const checks: Array<[string, () => void]> = [];
@@ -152,6 +154,36 @@ check("a review that stopped never shows a call as running", () => {
   assert.deepEqual(planningStages(both).running, []);
   const done = planningStages(finishedRun("run", { heavy: false }));
   assert.deepEqual(done.stages.map((stage) => stage.status), ["done", "done", "done", "done"]);
+});
+
+check("a round counts as done when both answered, and as started when either did", () => {
+  for (const first of roles) {
+    const run = planningRun("run", { profile: "deep", planning: { steps: [step(first, "cross_review", `0|cross:${first}`, review(first))] } });
+    assert.equal(completedRounds(run), 0);
+    // After a clarification the next round is the second one, whoever had answered.
+    run.planning!.answers = [{ question: "?", answer: "!" }] as NonNullable<RunProjection["planning"]>["answers"];
+    assert.equal(challengeLabel(run, "1|cross:codex"), "Challenge round 2");
+    const other = roles.find((role) => role !== first)!;
+    run.planning!.steps.push(step(other, "cross_review", `0|cross:${other}`, review(other)));
+    assert.equal(completedRounds(run), 1);
+    assert.equal(challengeLabel(run, "1|cross:codex"), "Challenge round 2");
+  }
+});
+
+check("time in which both work counts once, and old histories add up", () => {
+  const usage = (role: ProviderRole, change: Partial<Step>) => step(role, "usage", `usage:${role}`, null, change);
+  assert.equal(planningElapsedMs({ steps: [usage("codex", { durationMs: 60_000 }), usage("claude", { durationMs: 40_000, elapsedMs: 5_000 })] }), 65_000);
+  assert.equal(planningElapsedMs({ steps: [usage("codex", { durationMs: 60_000 }), usage("claude", { durationMs: 40_000 })] }), 100_000);
+});
+
+check("a question with its own fields is not asked twice", () => {
+  const card = { id: "c", kind: "needs_input" as const, title: "Codex needs your input", actions: ["Answer"],
+    questions: [{ id: "pace", question: "How fast?", options: ["Slow", "Fast"] }], body: "pace: How fast? Slow / Fast" };
+  assert.equal(bodyText(card), "");
+  // Codex stopped while its question was open: why it stopped still matters.
+  assert.equal(bodyText({ ...card, body: `Codex stopped responding.\n\n${card.body}` }), "Codex stopped responding.");
+  const { questions: _, ...plain } = card;
+  assert.equal(bodyText({ ...plain, body: "How many hours?" }), "How many hours?");
 });
 
 for (const [name, run] of checks) {

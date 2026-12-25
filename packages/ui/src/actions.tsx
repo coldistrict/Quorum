@@ -3,6 +3,12 @@ import { useRef, useState } from "preact/hooks";
 import { appName, desktop, signIn } from "./desktop.ts";
 import { Icon, PROVIDER_NAME, ProviderMark } from "./ui.tsx";
 
+/** Codex's own questions label their fields, so only a note on why it stopped is left. */
+export function bodyText(action: ActionCard): string {
+  const asked = action.questions?.map((q) => `${q.id}: ${q.question} ${(q.options ?? []).join(" / ")}`).join("\n");
+  return (asked && action.body.endsWith(asked) ? action.body.slice(0, -asked.length) : action.body).trim();
+}
+
 export function ActionDrawer({
   actions,
   heldForMemory,
@@ -29,6 +35,12 @@ export function ActionDrawer({
       deciding.current = false;
       setSending(null);
     }
+  }
+  function sendOnReturn(event: KeyboardEvent, action: ActionCard, answer: string): void {
+    if (!(event.metaKey || event.ctrlKey) || event.key !== "Enter") return;
+    event.preventDefault();
+    const label = action.requiresDetailsFor?.length === 1 ? action.requiresDetailsFor[0] : undefined;
+    if (label && action.actions.includes(label) && answer.trim() && !event.repeat) void decide(action, label, answer);
   }
   const [details, setDetails] = useState<Record<string, string>>({});
   // Cancelling from a reconciliation card ends the whole run; require a
@@ -62,7 +74,7 @@ export function ActionDrawer({
             {action.agent ? <ProviderMark role={action.agent} size="sm" /> : null}
             <h3>{action.title}</h3>
           </div>
-          <p class="action-body">{action.body}</p>
+          {bodyText(action) && <p class="action-body">{bodyText(action)}</p>}
           {action.command ? (
             <p>
               <strong>Command/tool:</strong> <code>{action.command}</code>
@@ -80,6 +92,7 @@ export function ActionDrawer({
                 <textarea
                   rows={2}
                   value={questionAnswers[action.id]?.[question.id] ?? ""}
+                  onKeyDown={(event) => sendOnReturn(event, action, details[action.id] ?? "")}
                   onInput={(event) => {
                     const answers = {
                       ...questionAnswers[action.id],
@@ -111,15 +124,7 @@ export function ActionDrawer({
                     [action.id]: event.currentTarget.value,
                   }))
                 }
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.preventDefault();
-                    const label = action.requiresDetailsFor?.length === 1 ? action.requiresDetailsFor[0] : undefined;
-                    if (label && action.actions.includes(label) && event.currentTarget.value.trim() && !event.repeat) {
-                      void decide(action, label, event.currentTarget.value);
-                    }
-                  }
-                }}
+                onKeyDown={(event) => sendOnReturn(event, action, event.currentTarget.value)}
               />
               <small>
                 {action.requiresDetailsFor.length === 1

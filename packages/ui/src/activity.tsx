@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { Activity, ArrowUpRight, ChevronRight, CirclePause } from "lucide-preact";
-import { getPlanningLimits, type PlanningCallIdentity, type PlanningReview, type RunProjection } from "@collab/contracts";
+import { getPlanningLimits, planningElapsedMs, type PlanningCallIdentity, type PlanningReview, type RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "./history.ts";
 import { Markdown, PhaseTimeline, VERDICT } from "./planning-view.tsx";
 import { Sheet } from "./sheet.tsx";
@@ -111,8 +111,7 @@ export function ActivityRail({
   const undecided = run.goal?.planningProfile === "deep" && next?.key === "synthesis" && !p.debateStop;
   const calls = ROLES.reduce((s, role) => s + run.budgets.provider[role].consumed, 0);
   const combined = run.goal?.usefulWorkBudget.combined ?? getPlanningLimits(run.goal?.planningProfile).maxCalls;
-  const usage = p.steps.filter((s) => s.phase === "usage");
-  const elapsed = usage.reduce((s, entry) => s + entry.durationMs, 0);
+  const elapsed = planningElapsedMs(p);
   const entries = callHistory(p.steps, p.attempts);
   const current = entries.find((row) => row.id === choice);
   const paused = run.actions.length > 0 || run.state === "paused";
