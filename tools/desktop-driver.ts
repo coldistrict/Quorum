@@ -11,7 +11,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 export const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const testApp = join(productRoot, "dist/test/Quorum.app");
+/** Another build can be named, to see a check fail on it. */
+export const testApp = process.env.QUORUM_TEST_APP ?? join(productRoot, "dist/test/Quorum.app");
 
 /** Environment that gives each simulated call a process to clean up. */
 export const standIns = () => ({ QUORUM_SERVICE_PRELOAD: join(productRoot, "tools/stand-in-provider.mjs") });
@@ -39,13 +40,29 @@ export function sandbox(): Sandbox {
   };
 }
 
+export interface AppState {
+  windowVisible: boolean;
+  /** Key, in the active app: the person is looking at it. */
+  windowInFront: boolean;
+  windowUncovered: boolean;
+  fullScreen: boolean;
+  badge: string;
+  servicePID: number;
+  url: string;
+  active: number;
+  /** What the shipped app would have asked macOS to show. */
+  notices: Array<{ headline?: string; title?: string; runId?: string; asked?: true; cleared?: true }>;
+  /** WebKit's own processes for this window. */
+  processes: { page: number; gpu: number; network: number };
+}
+
 export interface Driven {
   process: ChildProcess;
   events: Array<Record<string, any>>;
   send<T = any>(cmd: string, extra?: Record<string, unknown>): Promise<T>;
   eval<T = any>(js: string): Promise<T>;
   waitFor(js: string, what: string, timeoutMs?: number): Promise<any>;
-  state(): Promise<{ windowVisible: boolean; badge: string; servicePID: number; url: string; active: number }>;
+  state(): Promise<AppState>;
   quit(): Promise<number | null>;
   exited: Promise<number | null>;
   output: () => string;

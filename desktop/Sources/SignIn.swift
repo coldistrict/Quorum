@@ -49,7 +49,7 @@ final class SignIn {
             + "This changes the sign-in that \(provider.name) uses elsewhere on this Mac."
         consent.addButton(withTitle: "Cancel")
         consent.addButton(withTitle: "Continue")
-        consent.beginSheetModal(for: window) { [weak self] response in
+        consent.ask(on: window) { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
             // Let the first sheet leave before the next one appears.
             after(0.3) { self?.run(provider, in: window) }
@@ -104,7 +104,7 @@ final class SignIn {
             return report("\(provider.name)’s sign-in could not start", error.localizedDescription, in: window)
         }
         self.process = process
-        waiting.beginSheetModal(for: window) { [weak self] response in
+        waiting.ask(on: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             cancelled = true
             self?.cancel()
@@ -115,7 +115,7 @@ final class SignIn {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        alert.beginSheetModal(for: window)
+        alert.ask(on: window)
     }
 
     /// Also called on quit, so no sign-in command is left waiting.

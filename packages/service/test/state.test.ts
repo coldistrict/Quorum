@@ -3,14 +3,14 @@ import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventStore } from "@collab/kernel";
 import { claimLauncher } from "../src/launcher.ts";
 import { readBackup, restoreBackup } from "../src/restore.ts";
-import { DATABASE, claimState, isAdopted, openDatabase, verifyDatabase } from "../src/state.ts";
+import { DATABASE, claimState, folderKeys, isAdopted, openDatabase, verifyDatabase } from "../src/state.ts";
 import { addRun } from "./state-fixture.ts";
 
 const holderScript = fileURLToPath(new URL("./state-holder.ts", import.meta.url));
@@ -189,6 +189,17 @@ describe("adoption", () => {
     expect(second.backup).toBeUndefined();
     await second.close();
   }, 30_000);
+
+  it("clears a backup that was interrupted, and keeps the finished ones", async () => {
+    seed("run_a");
+    const { path } = folderKeys(root);
+    const folder = join(support, "backups", path);
+    mkdirSync(join(folder, "2026-01-01T00-00-00.000Z.partial", "files"), { recursive: true });
+    mkdirSync(join(folder, "2026-01-02T00-00-00.000Z"));
+    const opened = await open();
+    await opened.close();
+    expect(readdirSync(folder)).toEqual(["2026-01-02T00-00-00.000Z", basename(opened.backup!)]);
+  });
 
   it("changes nothing when the backup cannot be written", async () => {
     seed("run_a");

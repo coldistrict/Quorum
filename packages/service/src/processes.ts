@@ -4,10 +4,11 @@
  * stopped when its start time and program still match what was recorded: a
  * reused process id is someone else's and is left alone.
  */
-import { execFileSync, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import dc from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { promisify } from "node:util";
 
 export interface TrackedProcess {
   pid: number;
@@ -23,12 +24,26 @@ interface Running extends TrackedProcess {
 /** System tools this service runs itself to read pressure or open a window. */
 const SYSTEM_TOOLS = /^\/(usr|bin|sbin)\//;
 
-export function runningProcesses(): Map<number, Running> {
-  const table = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart=,comm="], {
-    encoding: "utf8",
-    env: { LC_ALL: "C", TZ: "UTC" },
-    maxBuffer: 16 * 1024 * 1024
-  });
+const COLUMNS = "pid=,ppid=,pgid=,lstart=,comm=";
+const OPTIONS = { encoding: "utf8" as const, env: { LC_ALL: "C", TZ: "UTC" }, maxBuffer: 16 * 1024 * 1024 };
+
+/** Every process, or only the one asked for, which is far quicker. */
+export function runningProcesses(only?: number): Map<number, Running> {
+  try {
+    return parse(execFileSync("/bin/ps", ["-o", COLUMNS, ...(only ? ["-p", String(only)] : ["-ax"])], OPTIONS));
+  } catch (error) {
+    // This is how `ps` says that the one process asked for has ended.
+    if (only && (error as { status?: number }).status === 1) return new Map();
+    throw error;
+  }
+}
+
+/** The same list without holding up everything else the service is doing. */
+export async function runningProcessesSoon(): Promise<Map<number, Running>> {
+  return parse((await promisify(execFile)("/bin/ps", ["-o", COLUMNS, "-ax"], OPTIONS)).stdout);
+}
+
+function parse(table: string): Map<number, Running> {
   const found = new Map<number, Running>();
   for (const line of table.split("\n")) {
     const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+?)\s*$/);
@@ -58,10 +73,20 @@ export interface ReconcileReport {
 export class ProcessLedger {
   private readonly tracked = new Map<number, TrackedProcess>();
   private timer: NodeJS.Timeout | null = null;
+  /** The scan in progress, if any, and whether another must follow it. */
+  private scanning: Promise<void> | null = null;
+  private scanAgain = false;
+  /** Raised when a scan already under way must not be believed. */
+  private round = 0;
+  private unlisted = false;
   private listener: ((message: unknown) => void) | null = null;
   private readonly boot = bootId();
 
-  constructor(private readonly file: string, private readonly list = runningProcesses) {
+  constructor(
+    private readonly file: string,
+    private readonly list: (only?: number) => Map<number, Running> = runningProcesses,
+    private readonly listSoon = list === runningProcesses ? runningProcessesSoon : async () => list()
+  ) {
     try {
       const saved = JSON.parse(readFileSync(file, "utf8")) as { boot: string; processes: TrackedProcess[] };
       if (saved.boot !== this.boot) return;
@@ -90,14 +115,13 @@ export class ProcessLedger {
       // Announced just before the system starts it; the id exists a moment later.
       queueMicrotask(() => {
         if (!child.pid || SYSTEM_TOOLS.test(child.spawnfile)) return;
-        const running = this.read()?.get(child.pid);
+        // Recorded before anything else runs, so a crash cannot lose it.
+        const running = this.read(child.pid)?.get(child.pid);
         if (!running) return;
         this.tracked.set(child.pid, { pid: child.pid, started: running.started, program: running.program });
         this.save();
-        child.once("exit", () => {
-          // Anything it started is found by the next scan before it is forgotten.
-          this.scan(child.pid);
-        });
+        // Anything it started is found by this scan before it is forgotten.
+        child.once("exit", () => void this.scanSoon());
         this.schedule();
       });
     };
@@ -105,25 +129,56 @@ export class ProcessLedger {
   }
 
   /** A failure to list processes must never take the service down. */
-  private read(): Map<number, Running> | null {
+  private read(only?: number): Map<number, Running> | null {
     try {
-      return this.list();
+      return this.listed(this.list(only));
     } catch {
-      process.stderr.write("running processes could not be listed\n");
-      return null;
+      return this.listed(null);
     }
+  }
+
+  /** Says once, not every second, that the system refuses to list processes. */
+  private listed(running: Map<number, Running> | null): Map<number, Running> | null {
+    if (!running && !this.unlisted) process.stderr.write("running processes could not be listed\n");
+    this.unlisted = !running;
+    return running;
   }
 
   private schedule(): void {
     if (this.timer || !this.tracked.size) return;
-    this.timer = setInterval(() => this.scan(), 1_000);
+    this.timer = setInterval(() => void this.scanSoon(), 1_000);
     this.timer.unref();
   }
 
+  /** One scan at a time. A request made during one is met by another after it. */
+  private async scanSoon(): Promise<void> {
+    // Closed: what is recorded now belongs to whoever opens it next.
+    if (!this.listener) return;
+    if (this.scanning) {
+      this.scanAgain = true;
+      return this.scanning;
+    }
+    // Only what was known when the list was asked for can be missing from it.
+    const known = this.entries;
+    const round = this.round;
+    return (this.scanning = this.listSoon()
+      .then((running) => this.listed(running), () => this.listed(null))
+      .then((running) => {
+        if (running && round === this.round) this.reconcile(running, known);
+      })
+      .catch((error) => {
+        process.stderr.write(`running processes could not be recorded: ${error instanceof Error ? error.message : error}\n`);
+      })
+      .finally(() => {
+        this.scanning = null;
+        const again = this.scanAgain && round === this.round;
+        this.scanAgain = false;
+        if (again) void this.scanSoon();
+      }));
+  }
+
   /** Adds descendants of tracked processes and forgets the ones that ended. */
-  private scan(exited?: number): void {
-    const running = this.read();
-    if (!running) return;
+  private reconcile(running: Map<number, Running>, known: TrackedProcess[]): void {
     let changed = false;
     for (let added = true; added;) {
       added = false;
@@ -141,11 +196,11 @@ export class ProcessLedger {
         }
       }
     }
-    for (const entry of this.entries) {
-      if (entry.pid === exited || !same(entry, running.get(entry.pid))) {
-        this.tracked.delete(entry.pid);
-        changed = true;
-      }
+    for (const entry of known) {
+      // Its number may already belong to a newer child of ours.
+      if (same(entry, running.get(entry.pid)) || this.tracked.get(entry.pid) !== entry) continue;
+      this.tracked.delete(entry.pid);
+      changed = true;
     }
     if (changed) this.save();
     if (!this.tracked.size && this.timer) {
@@ -156,9 +211,14 @@ export class ProcessLedger {
 
   /** Stops every recorded process that is verifiably still running. */
   async stopSurvivors(graceMs = 3_000): Promise<ReconcileReport> {
-    // Unable to look means unable to say anything has ended.
-    if (this.tracked.size && !this.read()) return { stopped: [], remaining: this.entries };
-    if (this.tracked.size) this.scan();
+    // A list asked for earlier must not bring back what is stopped here.
+    this.round++;
+    if (this.tracked.size) {
+      const running = this.read();
+      // Unable to look means unable to say anything has ended.
+      if (!running) return { stopped: [], remaining: this.entries };
+      this.reconcile(running, this.entries);
+    }
     const recorded = this.entries;
     const alive = () => {
       if (!recorded.length) return [];
@@ -196,6 +256,7 @@ export class ProcessLedger {
   }
 
   close(): void {
+    this.round++;
     if (this.listener) dc.unsubscribe("child_process", this.listener);
     if (this.timer) clearInterval(this.timer);
     this.listener = null;

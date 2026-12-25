@@ -1,3 +1,8 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
 export interface ResourceSample {
   rssBytes: number;
   memoryPressure: "green" | "yellow" | "red" | "unknown";
@@ -47,6 +52,128 @@ export class ResourceGovernor {
 
   current(): ResourceState {
     return structuredClone(this.state);
+  }
+
+  /** Nothing is running, so an old shortage no longer holds anything up. */
+  rest(): void {
+    if (this.state.degraded) this.state = { ...this.state, degraded: false, reason: null, serializeAgents: false };
+  }
+}
+
+const TICK_MS = 1_000;
+const READ_MS = 5_000;
+
+/**
+ * Watches memory and responsiveness while there is work to protect. At rest it
+ * runs nothing: no timer, and no system tool.
+ */
+export class ResourceMonitor {
+  private timer: NodeJS.Timeout | null = null;
+  private pressure: ResourceSample["memoryPressure"] = "unknown";
+  private readAt = -Infinity;
+  private reading: Promise<void> | null = null;
+  private expected = 0;
+  private late = 0;
+  private lag = 0;
+
+  constructor(
+    private readonly governor: ResourceGovernor,
+    private readonly options: {
+      read: () => Promise<ResourceSample["memoryPressure"]>;
+      /** Whether a review is running, waiting its turn or held for memory. */
+      busy: () => boolean;
+      /** For a server that cannot tell when work begins: never rests. */
+      always?: boolean;
+      /** After each second's sample. `admitted` is false while in doubt. */
+      sampled?: (admitted: boolean) => void;
+      /** After any new state, including going to rest. */
+      updated?: () => void;
+      now?: () => number;
+    }
+  ) {
+    if (options.always) {
+      void this.refresh();
+      this.wake();
+    }
+  }
+
+  get watching(): boolean {
+    return this.timer !== null;
+  }
+
+  private now(): number {
+    return (this.options.now ?? (() => performance.now()))();
+  }
+
+  /** Starts watching if there is work. Safe to call as often as anything changes. */
+  wake(): void {
+    if (this.timer || !(this.options.always || this.options.busy())) return;
+    this.expected = this.now() + TICK_MS;
+    this.late = this.lag = 0;
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer.unref();
+  }
+
+  private refresh(): Promise<void> {
+    this.readAt = this.now();
+    return (this.reading ??= this.options.read()
+      .catch(() => "unknown" as const)
+      .then((pressure) => {
+        this.pressure = pressure;
+        this.reading = null;
+      }));
+  }
+
+  private sample(): ResourceState {
+    const state = this.governor.sample({
+      rssBytes: process.memoryUsage().rss,
+      memoryPressure: this.pressure,
+      eventLoopLagMs: this.lag
+    });
+    this.options.updated?.();
+    return state;
+  }
+
+  tick(): void {
+    if (!this.options.always && !this.options.busy()) return this.rest();
+    const now = this.now();
+    const late = Math.max(0, now - this.expected);
+    this.expected = now + TICK_MS;
+    // A Mac that slept makes one tick very late. Load makes every tick late, so
+    // only lateness that lasts is counted.
+    this.lag = Math.min(late, this.late);
+    this.late = late;
+    if (now - this.readAt >= READ_MS) void this.refresh();
+    const state = this.sample();
+    // Memory was not watched while the Mac slept, so it has not "stayed normal".
+    this.options.sampled?.(state.admitHeavyWork && late < READ_MS);
+  }
+
+  /**
+   * A reading taken now, for work about to begin: nothing was watching before.
+   * With `attempts`, an unreadable result is tried again before it is believed.
+   */
+  async fresh(attempts = 1): Promise<void> {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (attempt) await new Promise((done) => setTimeout(done, 1_000));
+      // One already on its way may have been taken before the work arrived.
+      await this.reading;
+      await this.refresh();
+      this.sample();
+      if (this.pressure !== "unknown") return;
+    }
+  }
+
+  private rest(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.governor.rest();
+    this.options.updated?.();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
   }
 }
 
@@ -98,7 +225,3 @@ export async function readMacMemoryPressure(): Promise<
     ])),
   );
 }
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);

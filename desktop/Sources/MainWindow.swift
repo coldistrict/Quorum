@@ -11,7 +11,17 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     var startSignIn: ((String) -> Void)?
     /// Asks the service to replace this window's session.
     var renewSession: ((@escaping (String?) -> Void) -> Void)?
+    /// The page is gone and could not be brought back without help.
+    var pageLost: (() -> Void)?
+    var cameToFront: (() -> Void)?
     private var origin: URL?
+    /// What the window says while it shows no page.
+    private var status = ("", "")
+    private var pageEnded: [Date] = []
+    /// The review a notice asked for, until the page shows it.
+    private var requestedRun: String?
+    private var hideAfterFullScreen = false
+    private var whenShown: [() -> Void] = []
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -38,20 +48,60 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     }
 
     func show() {
+        hideAfterFullScreen = false
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        let waiting = whenShown
+        whenShown = []
+        waiting.forEach { $0() }
+    }
+
+    /// A window in full screen has a Space of its own, which stays behind, empty
+    /// and black, unless the window leaves it first.
+    func hide() {
+        if window.styleMask.contains(.fullScreen) {
+            hideAfterFullScreen = true
+            window.toggleFullScreen(nil)
+        } else {
+            window.orderOut(nil)
+        }
+    }
+
+    /// Runs now, or when the window is next opened if it is closed.
+    func onceShown(_ work: @escaping () -> Void) {
+        if window.isVisible || window.isMiniaturized { work() } else { whenShown.append(work) }
+    }
+
+    /// Whether the person can be looking at this window, or at a dialog on it.
+    /// Behind a locked or sleeping screen it stays key, but is not drawn.
+    var isInFront: Bool {
+        NSApp.isActive && window.isVisible && window.occlusionState.contains(.visible)
+            && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
+    }
+
+    var showsPage: Bool { origin != nil }
+
+    /// The page keeps the open review in its address.
+    var showsReview: Bool {
+        guard showsPage, let url = webView.url else { return false }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.contains { $0.name == "run" } ?? false
     }
 
     func load(url: URL, capability: String) {
         origin = url
         var target = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         target.path = "/"
+        if let run = requestedRun { target.queryItems = [URLQueryItem(name: "run", value: run)] }
+        requestedRun = nil
         target.fragment = capability
         webView.load(URLRequest(url: target.url!))
     }
 
     func showStatus(_ title: String, _ detail: String) {
         origin = nil
+        status = (title, detail)
         func escape(_ value: String) -> String {
             value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
         }
@@ -65,7 +115,23 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
 
     /// Tells the page about a menu command or a wake from sleep.
     func dispatch(_ name: String) {
+        guard showsPage else { return }
         webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('quorum-command', {detail: '\(name)'}))")
+    }
+
+    /// Opens one review. The page cancels the event to say that it has. A page
+    /// that does not is loaded again on that review, with its draft as saved.
+    func open(run: String) {
+        requestedRun = run
+        // Loading the page, or finishing to, comes back to it.
+        guard showsPage, !webView.isLoading else { return }
+        webView.callAsyncJavaScript(
+            "return !window.dispatchEvent(new CustomEvent('quorum-open-run', {detail: {runId}, cancelable: true}))",
+            arguments: ["runId": run], in: nil, in: .page
+        ) { [weak self] result in
+            guard let self, self.requestedRun == run else { return }
+            if case .success(let opened) = result, opened as? Bool == true { self.requestedRun = nil } else { self.reload() }
+        }
     }
 
     func matchesOrigin(_ url: URL) -> Bool {
@@ -76,9 +142,18 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     // MARK: Window
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil)
+        hide()
         return false
     }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if hideAfterFullScreen { window.orderOut(nil) }
+        hideAfterFullScreen = false
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { if isInFront { cameToFront?() } }
+    // Unlocking the screen, or uncovering a window that was key all along.
+    func windowDidChangeOcclusionState(_ notification: Notification) { if isInFront { cameToFront?() } }
 
     // MARK: Navigation
 
@@ -95,11 +170,36 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // The page's session is gone with its process. Ask for a new one.
+        // One that keeps ending would only be started over and over.
+        pageEnded = pageEnded.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
+        let again = pageEnded.count <= 3
+        if showsPage {
+            if again { reload() } else { pageLost?() }
+        } else if again {
+            showStatus(status.0, status.1)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let run = requestedRun { open(run: run) }
+    }
+
+    /// The page's session is gone with its process, so this asks for a new one.
+    func reload() {
         guard let origin else { return }
         renewSession? { [weak self] capability in
-            if let capability { self?.load(url: origin, capability: capability) }
+            // The service may have been replaced while it was asked.
+            guard let self, self.origin == origin else { return }
+            if let capability { self.load(url: origin, capability: capability) } else { self.pageLost?() }
         }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // Refusing to leave the page counts as a failure too, but nothing is lost.
+        let failure = error as NSError
+        guard showsPage, failure.code != NSURLErrorCancelled, failure.domain != WKErrorDomain,
+              failure.domain != "WebKitErrorDomain" else { return }
+        pageLost?()
     }
 
     // Popups are never created. A link the person clicked may go to the browser.
@@ -119,7 +219,7 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         alert.informativeText = String(url.absoluteString.prefix(600))
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Open")
-        alert.beginSheetModal(for: window) { response in
+        alert.ask(on: window) { response in
             if response == .alertSecondButtonReturn { NSWorkspace.shared.open(url) }
         }
     }
@@ -130,7 +230,7 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         alert.messageText = message
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window) { completionHandler($0 == .alertSecondButtonReturn) }
+        alert.ask(on: window) { completionHandler($0 == .alertSecondButtonReturn) }
     }
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,

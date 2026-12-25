@@ -17,8 +17,19 @@ export class ReviewSlot {
     /** Called when a review starts or stops waiting. */
     private readonly changed: (id: string) => void = () => {},
     /** Runs while holding the slot, before the work: admission may need it. */
-    private readonly prepare: () => Promise<void> = async () => {}
+    private readonly prepare: () => Promise<void> = async () => {},
+    /** Called when a review takes its turn, and again once it has given it up. */
+    private readonly turned: (id: string) => void = () => {}
   ) {}
+
+  /** Whether any review has the turn, even one still being admitted. */
+  get busy(): boolean {
+    return this.holder !== null;
+  }
+
+  holds(id: string): boolean {
+    return this.holder === id;
+  }
 
   waiting(id: string): boolean {
     return this.queue.some((entry) => entry.id === id);
@@ -58,6 +69,7 @@ export class ReviewSlot {
     } else {
       this.holder = id;
     }
+    this.turned(id);
     try {
       await this.prepare();
       if (!this.closed && !options.signal?.aborted) await work(queued);
@@ -65,6 +77,7 @@ export class ReviewSlot {
       const next = this.queue.shift();
       this.holder = next?.id ?? null;
       next?.start();
+      this.turned(id);
     }
   }
 
