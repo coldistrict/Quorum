@@ -45,6 +45,7 @@ export interface AppState {
   /** Key, in the active app: the person is looking at it. */
   windowInFront: boolean;
   windowUncovered: boolean;
+  fullScreen: boolean;
   badge: string;
   servicePID: number;
   url: string;

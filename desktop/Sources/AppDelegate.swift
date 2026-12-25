@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         main.renewSession = { [weak self] done in self?.renew(done) }
         main.startSignIn = { [weak self] id in self?.beginSignIn(id) }
         main.pageLost = { [weak self] in self?.offerReload() }
-        main.becameKey = { [weak self] in self?.notices.clear() }
+        main.cameToFront = { [weak self] in self?.notices.clear() }
         notices.opened = { [weak self] run in
             self?.main.show()
             if let run { self?.main.open(run: run) }
@@ -74,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Preserve the original and let the person decide what happens next.
     private func offerRecovery(_ title: String, _ detail: String, allowEmpty: Bool) {
+        // Whatever was to be announced did not happen.
+        sayWhenReady = nil
         main.showStatus(title, detail)
         main.show()
         let alert = NSAlert()
@@ -169,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.main.onceShown { [weak self] in
                 guard let self else { return }
                 let alert = NSAlert()
-                alert.messageText = "The review has finished. Switch now?"
+                alert.messageText = "No review is running now. Switch?"
                 alert.informativeText =
                     "Your saved choice needs Quorum's service to start again. Nothing is lost. "
                     + "Otherwise it is used the next time Quorum opens."
@@ -223,7 +225,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case "blocked":
             // The service ends itself. Its exit is expected from here on.
             service = nil
-            sayWhenReady = nil
             offerRecovery("Quorum could not open your history",
                           message["reason"] as? String ?? "The service did not start.",
                           allowEmpty: openingFolder?.path != history.emptyStorage.path)
@@ -420,6 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             "windowVisible": main.window.isVisible,
             "badge": NSApp.dockTile.badgeLabel ?? "",
             "windowInFront": main.isInFront,
+            "fullScreen": main.window.styleMask.contains(.fullScreen),
             "servicePID": service.map { Int($0.processIdentifier) } ?? 0,
             "url": serviceURL?.absoluteString ?? "",
             "active": active,

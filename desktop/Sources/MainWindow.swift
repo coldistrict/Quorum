@@ -13,15 +13,13 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     var renewSession: ((@escaping (String?) -> Void) -> Void)?
     /// The page is gone and could not be brought back without help.
     var pageLost: (() -> Void)?
-    var becameKey: (() -> Void)?
+    var cameToFront: (() -> Void)?
     private var origin: URL?
     /// What the window says while it shows no page.
     private var status = ("", "")
     private var pageEnded: [Date] = []
-    /// The review a notice asked for, until the page has been told.
+    /// The review a notice asked for, until the page shows it.
     private var requestedRun: String?
-    /// Whether a review is open, once the page has said so itself.
-    private var reviewOpen: Bool?
     private var hideAfterFullScreen = false
     private var whenShown: [() -> Void] = []
 
@@ -75,26 +73,28 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         if window.isVisible || window.isMiniaturized { work() } else { whenShown.append(work) }
     }
 
-    /// Whether the person is looking at this window, or at a dialog on it.
+    /// Whether the person can be looking at this window, or at a dialog on it.
+    /// Behind a locked or sleeping screen it stays key, but is not drawn.
     var isInFront: Bool {
-        NSApp.isActive && window.isVisible && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
+        NSApp.isActive && window.isVisible && window.occlusionState.contains(.visible)
+            && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
     }
 
     var showsPage: Bool { origin != nil }
 
-    /// Whether Export has something to export. The page also keeps the open
-    /// review in its address, which serves until it has said so itself.
+    /// The page keeps the open review in its address.
     var showsReview: Bool {
-        guard showsPage else { return false }
-        return reviewOpen ?? (webView.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
-            .queryItems?.contains { $0.name == "run" } ?? false)
+        guard showsPage, let url = webView.url else { return false }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.contains { $0.name == "run" } ?? false
     }
 
     func load(url: URL, capability: String) {
         origin = url
-        reviewOpen = nil
         var target = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         target.path = "/"
+        if let run = requestedRun { target.queryItems = [URLQueryItem(name: "run", value: run)] }
+        requestedRun = nil
         target.fragment = capability
         webView.load(URLRequest(url: target.url!))
     }
@@ -119,14 +119,19 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('quorum-command', {detail: '\(name)'}))")
     }
 
-    /// Opens one review. A page that is still loading asks for it when ready.
+    /// Opens one review. The page cancels the event to say that it has. A page
+    /// that does not is loaded again on that review, with its draft as saved.
     func open(run: String) {
         requestedRun = run
+        // Loading the page, or finishing to, comes back to it.
         guard showsPage, !webView.isLoading else { return }
-        requestedRun = nil
         webView.callAsyncJavaScript(
-            "window.dispatchEvent(new CustomEvent('quorum-open-run', {detail: {runId}}))",
-            arguments: ["runId": run], in: nil, in: .page)
+            "return !window.dispatchEvent(new CustomEvent('quorum-open-run', {detail: {runId}, cancelable: true}))",
+            arguments: ["runId": run], in: nil, in: .page
+        ) { [weak self] result in
+            guard let self, self.requestedRun == run else { return }
+            if case .success(let opened) = result, opened as? Bool == true { self.requestedRun = nil } else { self.reload() }
+        }
     }
 
     func matchesOrigin(_ url: URL) -> Bool {
@@ -146,9 +151,9 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         hideAfterFullScreen = false
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
-        becameKey?()
-    }
+    func windowDidBecomeKey(_ notification: Notification) { if isInFront { cameToFront?() } }
+    // Unlocking the screen, or uncovering a window that was key all along.
+    func windowDidChangeOcclusionState(_ notification: Notification) { if isInFront { cameToFront?() } }
 
     // MARK: Navigation
 
@@ -165,10 +170,18 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard showsPage else { return showStatus(status.0, status.1) }
         // One that keeps ending would only be started over and over.
         pageEnded = pageEnded.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
-        if pageEnded.count > 3 { pageLost?() } else { reload() }
+        let again = pageEnded.count <= 3
+        if showsPage {
+            if again { reload() } else { pageLost?() }
+        } else if again {
+            showStatus(status.0, status.1)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let run = requestedRun { open(run: run) }
     }
 
     /// The page's session is gone with its process, so this asks for a new one.
@@ -238,14 +251,6 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             // The app asks the person before anything runs.
             startSignIn(provider)
             return replyHandler(true, nil)
-        }
-        if body["type"] as? String == "selection" {
-            reviewOpen = body["runId"] is String
-            return replyHandler(true, nil)
-        }
-        if body["type"] as? String == "requested-run" {
-            defer { requestedRun = nil }
-            return replyHandler(["runId": requestedRun as Any? ?? NSNull()], nil)
         }
         guard body["type"] as? String == "renew", let renewSession else { return replyHandler(nil, "UNSUPPORTED") }
         renewSession { capability in

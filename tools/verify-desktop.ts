@@ -758,7 +758,7 @@ check("M6 a chosen history or Gemini program is used at once, or offered after t
     await dialog(app, "Saved for when the review has finished");
     assert.equal(settings().antigravityPath, "/bin/echo");
     await app.send("press", { button: "OK" });
-    await dialog(app, "The review has finished. Switch now?");
+    await dialog(app, "No review is running now. Switch?");
     assert.equal((await app.state()).servicePID, second, "the review was interrupted");
     const run = await finished(app, "Not to be interrupted");
     assert.equal(run.state, "completed_consensus");
@@ -824,12 +824,22 @@ check("M6 someone away from the window hears once that a review needs them, fini
     }
     assert.equal((await app.state()).notices.filter((notice) => notice.asked).length, 1);
 
-    // Clicking a notice opens the window and tells the page which review.
-    await app.eval(`window.addEventListener('quorum-open-run', (event) => { window.askedFor = event.detail.runId }); return true`);
-    await app.send("close-window");
+    // Clicking a notice opens the window and asks the page for that review. A page
+    // that does not take the event is loaded again with the review in its address.
+    const shows = (goal: string) => `return document.querySelector('.run-header')?.innerText.includes(${JSON.stringify(goal)})`;
+    await app.waitFor(shows("Fail this"), "the latest review");
     const wanted = await idOf("Plan the garden");
+    await app.eval(`window.sameOne = true; addEventListener('quorum-open-run', (event) => {
+      window.askedFor = event.detail.runId; event.preventDefault(); }, { capture: true, once: true }); return true`);
+    await app.send("close-window");
     await app.send("notice", { runId: wanted });
-    await app.waitFor(`return window.askedFor === ${JSON.stringify(wanted)}`, "the page to be told");
+    await until(async () => (await app.state()).windowVisible, "the window");
+    await pause(1_000);
+    assert.deepEqual(await app.eval(`return [window.sameOne, window.askedFor]`), [true, wanted], "the page took the event, so it stays");
+    await app.send("close-window");
+    await app.send("notice", { runId: wanted });
+    await app.waitFor(`return performance.getEntriesByType('navigation')[0].name.includes("/?run=" + ${JSON.stringify(wanted)})
+      && document.querySelector('.run-header') !== null`, "the page to be loaded on that review");
     assert.equal((await app.state()).windowVisible, true);
 
     // Nothing is announced to someone already looking.
@@ -871,6 +881,25 @@ check("M6 the page comes back when WebKit ends its process, and asks before tryi
   }
 });
 
+check("M6 closing a full-screen window leaves no empty Space behind", async () => {
+  const box = sandbox();
+  const app = launch(box);
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.send("full-screen");
+    await until(async () => (await app.state()).fullScreen, "full screen");
+    await pause(1_500);
+    await app.send("close-window");
+    await until(async () => !(await app.state()).windowVisible, "the window to close");
+    assert.equal((await app.state()).fullScreen, false, "closed while still in full screen");
+    await app.send("reopen");
+    await until(async () => (await app.state()).windowVisible, "the window to open again");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
 check("M6 menus offer only what can be done, and the usual Mac commands", async () => {
   const box = sandbox();
   const app = launch(box);
@@ -888,11 +917,6 @@ check("M6 menus offer only what can be done, and the usual Mac commands", async 
     await app.eval(page.submit);
     await finished(app, "Something to export");
     await until(() => enabled("File/Export Markdown"), "Export to become available", 5_000);
-    // The page can say what is open, and is then believed over its address.
-    await app.eval(`return await webkit.messageHandlers.quorum.postMessage({ type: 'selection', runId: null })`);
-    assert.equal(await enabled("File/Export Markdown"), false);
-    await app.eval(`return await webkit.messageHandlers.quorum.postMessage({ type: 'selection', runId: 'run_1' })`);
-    assert.equal(await enabled("File/Export Markdown"), true);
     assert.equal(await enabled("Quorum/Choose History Folder…"), true);
     await app.send("signin", { provider: "claude" });
     await dialog(app, "Sign in to Claude?");
