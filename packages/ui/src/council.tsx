@@ -5,6 +5,7 @@ import {
   councilBudget,
   effectivePlanning,
   openPoints,
+  withdrawnPoints,
   type CouncilAttempt,
   type CouncilPreview,
   type CouncilProjection,
@@ -27,6 +28,27 @@ const spent = (ms: number) => ms > 0 && ms < 60_000 ? "<1" : String(Math.ceil(ms
 /** The words of the exchange as people would say them. */
 const WORD: Record<string, string> = { ok: "Completed", active: "Working", accept: "Accepted", reject: "Rejected" };
 const word = (value: string) => WORD[value] ?? humanize(value).replace(/^./, (letter) => letter.toUpperCase());
+
+/** An objection that was dropped, not fixed: worth a look before relying on the answer. */
+function Withdrawn({ council }: { council: CouncilProjection }) {
+  const points = withdrawnPoints(council);
+  if (!points.length) return null;
+  const issue = (id: string) => roundsOf(council).flatMap((r) => r.findings ?? []).find((f) => f.id === id)?.issue;
+  return (
+    <section class="council-withdrawn" aria-label="Withdrawn by Gemini">
+      <h4>Withdrawn by Gemini after a reply, not corrected</h4>
+      <ul>
+        {points.map((point) => (
+          <li key={point.id}>
+            <strong>{point.id}</strong> {issue(point.id)}
+            <br />
+            <strong>Why it was withdrawn</strong> {point.reason}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 /** Every round so far, oldest first. The current one is still in the review itself. */
 const roundsOf = (c: CouncilProjection): CouncilRound[] =>
@@ -448,11 +470,13 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
               {c.outcome && (
                 <p class={c.outcome.confirmed ? "" : "council-warning"}>
                   {c.outcome.confirmed
-                    ? "Codex and Claude both confirmed this version."
+                    ? "Codex and Claude both confirmed this version." +
+                      (run.completedAt && !c.final ? " Gemini has not checked it." : "")
                     : `Unconfirmed response. The ${c.rounds ? "last agreed" : "original"} answer stands. Only unanimous rejections are retained.`}
                 </p>
               )}
               <StillOpen council={c} completed={!!run.completedAt} />
+              <Withdrawn council={c} />
               {candidate && (
                 <details>
                   <summary>

@@ -26,8 +26,12 @@ export interface CouncilSelection {
   effort: "high" | "xhigh";
   evidence: string[];
 }
-/** How often Gemini, Codex and Claude may go around before the rest stays open. */
-export const COUNCIL_ROUNDS = 3;
+/**
+ * How often Codex and Claude answer Gemini before the rest stays open. A second
+ * round answers what the first correction got wrong. More would mostly repeat
+ * arguments, at four to five minutes each, and press someone to give in.
+ */
+export const COUNCIL_ROUNDS = 2;
 export interface AutoCouncil {
   version: 1;
   effort: CouncilSelection["effort"];
@@ -168,6 +172,19 @@ export function openPoints(c: CouncilProjection) {
       .map((v) => ({ id: v.id, severity: severity(v.id), verdict: v.verdict as string, reason: v.reason })),
     ...(round?.final?.concerns ?? []).map((f) => ({ id: f.id, severity: f.severity, verdict: "new", reason: f.issue }))
   ];
+}
+
+/**
+ * What Gemini gave up without the answer being corrected for it. It may have been
+ * convinced or have given in, so it is not shown as if it had been fixed.
+ */
+export function withdrawnPoints(c: CouncilProjection) {
+  return [...(c.earlier ?? []), c].flatMap((round) =>
+    (round.final?.verdicts ?? []).flatMap((v) => {
+      const decision = round.outcome?.rows.find((r) => r.id === v.id)?.decision;
+      return v.verdict === "addressed" && decision && decision !== "accept" ? [{ id: v.id, reason: v.reason }] : [];
+    })
+  );
 }
 
 export function councilStatus(c: CouncilProjection): string {

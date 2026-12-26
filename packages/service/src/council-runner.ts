@@ -108,7 +108,7 @@ function primaryRequest(run: RunProjection, attempt: CouncilAttempt, signal: Abo
         : `Independently accept, reject or leave unresolved each ${finding}. Set reaffirm true only if you explicitly reaffirm the ${c.earlier ? "current" : "original"} answer and all requirements. Consider each suggested correction on its merits.`,
     ...(c.earlier
       ? [
-          "These findings are still open after an earlier round. followUp is the critic's reason and earlierRounds what was decided before. Do not repeat a correction that was found insufficient. Fix the cause, or reject the finding with a reason that answers followUp. Do not agree only to end the discussion."
+          "These findings are still open after an earlier round. followUp is the critic's reason and earlierRounds what was decided before. Do not repeat a correction that was found insufficient. Fix the cause, or reject the finding with a reason that answers followUp. You may end in disagreement. Do not agree only to end the discussion."
         ]
       : []),
     ...(roundAttempts(c).filter((a) => a.stage === attempt.stage).length > 1

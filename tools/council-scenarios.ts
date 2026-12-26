@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "@playwright/test";
 import { chromiumSurface, webkitSurface } from "./scenario-surface.ts";
-import { effectivePlanning, GEMINI_GATES, type CouncilPreview, type CriticPort } from "@collab/contracts";
+import { effectivePlanning, GEMINI_GATES, openPoints, withdrawnPoints, type CouncilPreview, type CriticPort } from "@collab/contracts";
 import { councilId, digest } from "@collab/kernel";
 import { createCollabServer } from "../packages/service/src/server.ts";
 import type { PlanningCall } from "../packages/service/src/planning-runner.ts";
@@ -52,7 +52,7 @@ const cases: Trial[] = [
     revised: true,
     xhigh: true,
     fable: true,
-    expected: [4, 15]
+    expected: [3, 10]
   },
   {
     name: "Gemini accepts the second correction",
@@ -60,7 +60,7 @@ const cases: Trial[] = [
     final: [{ ...resolved, verdicts: [{ id: "F1", verdict: "disputed", reason: "Still not covered." }] }, resolved],
     expected: [3, 10]
   },
-  { name: "Both reviewers independently reaffirm", primary: { reject: true }, expected: [4, 6] },
+  { name: "Both reviewers independently reaffirm", primary: { reject: true }, expected: [3, 4] },
   { name: "Gemini concedes a rejected point", primary: { reject: true }, final: resolved, expected: [2, 2] },
   {
     name: "Mixed severities with one public decision",
@@ -72,18 +72,18 @@ const cases: Trial[] = [
     revised: true,
     expected: [2, 5]
   },
-  { name: "Agreed unresolved response keeps the original", primary: { unchanged: true }, expected: [4, 15] },
+  { name: "Agreed unresolved response keeps the original", primary: { unchanged: true }, expected: [3, 10] },
   {
     name: "Refusal prevents the final send",
     primary: { refuse: true },
     error: /did not agree/,
-    expected: [1, 15]
+    expected: [1, 10]
   },
   {
-    name: "Three rounds and one repair per reviewer reach the 21-call ceiling",
+    name: "Two rounds and one repair per reviewer reach the 15-call ceiling",
     primary: { recover: true },
     revised: true,
-    expected: [4, 17]
+    expected: [3, 12]
   },
   {
     name: "Repeated invalid primary output stops work",
@@ -314,6 +314,10 @@ try {
         await expect.poll(() => surface.eval(
           `return [...document.querySelectorAll('a, button')].some(e => /Return to source/.test(e.textContent))`)).toBe(true);
         await expect.poll(async () => (await texts(".gemini-history > details")).length).toBe(sent.length);
+        // What stays open and what was given up are listed apart from what was corrected.
+        await expect.poll(async () => [(await texts(".council-open li")).length, (await texts(".council-withdrawn li")).length])
+          .toEqual([openPoints(c).length, withdrawnPoints(c).length]);
+        if (t.name === "Gemini concedes a rejected point") assert.equal(withdrawnPoints(c).length, 1);
         const confirmations = c.attempts.filter((a) => a.role === "gemini" && a.identity?.reported);
         await expect.poll(async () =>
           (await texts(".council-log")).join("").split(/Antigravity confirmed these settings for the session/).length - 1)

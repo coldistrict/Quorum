@@ -11,6 +11,7 @@ import {
   isAutoCouncil,
   openPoints,
   outlineRun,
+  withdrawnPoints,
   type CouncilPreview,
   type CriticPort,
   type Finding
@@ -96,6 +97,7 @@ it("stops as soon as all three agree", async () => {
   await f.wait();
   expect(f.keys()).toEqual(round);
   expect(f.sent).toHaveLength(2);
+  expect(withdrawnPoints(f.council())).toEqual([]);
   expect(f.council().earlier).toBeUndefined();
   expect(councilStatus(f.council())).toBe("Gemini marked all addressed");
   expect(f.current().state).toBe("completed_consensus");
@@ -124,23 +126,25 @@ it("goes around again until Gemini accepts the correction", async () => {
   expect(f.sent[2]!.message).toContain("Judge only the answer as it stands now");
   expect(f.sent[1]!.message).not.toContain("Judge only the answer as it stands now");
   expect(f.sent[2]!.message).not.toMatch(/codex|claude|refusals|earlierRounds/i);
+  // Nor is it told that both agreed, or how many rounds there are.
+  for (const { message } of f.sent) expect(message).not.toMatch(/confirmed|last agreed|round/i);
 });
 
 it("ends after the last round if Gemini never agrees, and says what is left", async () => {
   const f = await setup({ check: (packet) => says(all(packet, "disputed", "I still see the defect.")) });
   await f.wait();
-  expect(f.keys()).toEqual([...round, ...round, ...round]);
+  expect(f.keys()).toEqual([...round, ...round]);
   expect(f.sent).toHaveLength(1 + COUNCIL_ROUNDS);
   // The version both approved last is the answer, and the disagreement stays visible.
   expect(f.current()).toMatchObject({ state: "completed_consensus" });
-  expect(f.answer()).toMatchObject({ number: 4, body: `${changedBody} Correction 3.` });
-  expect(councilStatus(f.council())).toBe("Gemini left 1 open after 3 rounds");
+  expect(f.answer()).toMatchObject({ number: 3, body: `${changedBody} Correction 2.` });
+  expect(councilStatus(f.council())).toBe("Gemini left 1 open after 2 rounds");
   expect(openPoints(f.council())).toEqual([{ id: "F1", severity: "material", verdict: "disputed", reason: "I still see the defect." }]);
-  expect(f.council().attempts).toHaveLength(19);
+  expect(f.council().attempts).toHaveLength(13);
   expect(councilStatus(outlineRun(f.current()).council!)).toBe(councilStatus(f.council()));
   const summary = councilSummary(f.current());
-  expect(summary).toContain("19 of 21 calls");
-  expect(summary.match(/^Round \d$/gm)).toEqual(["Round 1", "Round 2", "Round 3"]);
+  expect(summary).toContain("13 of 15 calls");
+  expect(summary.match(/^Round \d$/gm)).toEqual(["Round 1", "Round 2"]);
   // Nothing goes on by itself afterwards, not even after a restart.
   const before = [f.calls.length, f.sent.length];
   await f.restart();
@@ -170,16 +174,16 @@ it("takes up new concerns under numbers of their own", async () => {
     check: (packet, n) => n === 1
       ? says([{ id: "F1", verdict: "addressed", reason: "Fixed." }, { id: "F2", verdict: "uncertain", reason: "Not shown." }],
           [point("N1", { issue: "A new race" }), point("N2", { severity: "minor", issue: "A typo" })])
-      : n === 2 ? says(all(packet, "addressed"), [point("N1", { issue: "Another race" })]) : says(all(packet, "addressed"))
+      : says(all(packet, "addressed"), [point("N1", { issue: "Another race" })])
   });
   await f.wait();
   const rounds = [...f.council().earlier!, f.council()];
   expect(rounds.map((r) => r.findings!.map((x) => [x.id, x.issue]))).toEqual([
     [["F1", finding.issue], ["F2", finding.issue]],
-    [["F2", finding.issue], ["F3", "A new race"], ["F4", "A typo"]],
-    [["F5", "Another race"]]
+    [["F2", finding.issue], ["F3", "A new race"], ["F4", "A typo"]]
   ]);
-  expect(councilStatus(f.council())).toBe("Gemini marked all addressed after 3 rounds");
+  expect(openPoints(f.council()).map((p) => [p.id, p.verdict, p.reason])).toEqual([["N1", "new", "Another race"]]);
+  expect(councilStatus(f.council())).toBe("Gemini left 1 open after 2 rounds");
 });
 
 it("tries again when Codex and Claude do not agree on the response", async () => {
@@ -209,7 +213,7 @@ it("keeps the last version both approved when a later round ends in a refusal", 
     }
   });
   await f.wait();
-  expect(f.keys()).toHaveLength(15);
+  expect(f.keys()).toHaveLength(10);
   expect(f.sent).toHaveLength(2);
   expect(f.current().state).toBe("failed");
   expect(f.answer()).toMatchObject({ number: 2, body: `${changedBody} Correction 1.` });
@@ -219,29 +223,31 @@ it("keeps the last version both approved when a later round ends in a refusal", 
 });
 
 it("lets both reject a point each round, and Gemini concede", async () => {
-  const f = await setup({ reject: true, check: (packet, n) => says(all(packet, n < 3 ? "disputed" : "addressed")) });
+  const f = await setup({ reject: true, check: (packet, n) => says(all(packet, n < 2 ? "disputed" : "addressed", `Reason ${n}.`)) });
   await f.wait();
-  expect(f.keys()).toEqual(["respond:codex", "respond:claude", "respond:codex", "respond:claude", "respond:codex", "respond:claude"]);
+  expect(f.keys()).toEqual(["respond:codex", "respond:claude", "respond:codex", "respond:claude"]);
   expect(f.answer()).toMatchObject({ number: 1, body: originalBody });
-  expect(councilStatus(f.council())).toBe("Gemini marked all addressed after 3 rounds");
+  expect(councilStatus(f.council())).toBe("Gemini marked all addressed after 2 rounds");
+  // It gave the point up, which is not the same as a correction.
+  expect(withdrawnPoints(f.council())).toEqual([{ id: "F1", reason: "Reason 2." }]);
 });
 
 it("keeps one repair for each reviewer over all rounds", async () => {
   let broken = 0;
   const f = await setup({
     check: (packet) => says(all(packet, "disputed")),
-    // The first try of the second round, then again in the third.
+    // Once in the first round, then again in the second.
     alter: (input, output) => {
-      if (input.key === "respond:claude" && input.prompt.includes("earlierRounds") && broken++ !== 1) delete output.rows;
+      if (input.key === "respond:claude" && broken++ !== 1) delete output.rows;
     }
   });
   await f.wait();
   expect(f.council().attempts.filter((a) => a.status !== "ok").map((a) => a.stage)).toEqual(["respond:claude", "respond:claude"]);
   expect(f.current().state).toBe("failed");
-  expect(f.answer().number).toBe(3);
+  expect(f.answer().number).toBe(2);
   // The repair was announced as one; the first try of a later round is not.
   const claude = f.calls.filter((c) => c.key === "respond:claude").map((c) => c.prompt.includes("only recovery"));
-  expect(claude).toEqual([false, false, true, false]);
+  expect(claude).toEqual([false, true, false]);
 });
 
 it("continues a paused review in the round it was in, without repeating a call", async () => {
@@ -280,7 +286,7 @@ it("can be cancelled between rounds, and keeps what was agreed", async () => {
   });
   await vi.waitFor(() => expect(f.council()?.earlier).toHaveLength(1), { timeout: 5000 });
   await vi.waitFor(() => expect(f.calls).toHaveLength(6));
-  expect(councilStatus(f.council())).toBe("Round 2 of 3 · Codex is reviewing Gemini’s findings");
+  expect(councilStatus(f.council())).toBe("Round 2 of 2 · Codex is reviewing Gemini’s findings");
   await f.coordinator.cancelRun(f.id);
   expect(f.current().state).toBe("cancelled");
   expect(f.answer().body).toBe(`${changedBody} Correction 1.`);
@@ -295,7 +301,7 @@ it("starts no round there is no time for", async () => {
   onTestFinished(() => { vi.restoreAllMocks(); });
   const f = await setup({
     check: (packet) => says(all(packet, "disputed")),
-    // Ten answers of almost six minutes use up the hour.
+    // Seven answers of almost ten minutes' worth use up the hour in the first round.
     before: async () => { ahead += 355_000; },
     critic: (port) => ({ ...port, call: async (...args) => { ahead += 355_000; return port.call(...args); } })
   });
@@ -321,10 +327,10 @@ it("reads a review without the setting as the single round it was", async () => 
 
 it("accepts only a sensible number of rounds", () => {
   const settings = { version: 1, effort: "high" };
-  for (const rounds of [1, 2, COUNCIL_ROUNDS]) expect(isAutoCouncil({ ...settings, rounds })).toBe(true);
+  for (const rounds of [1, COUNCIL_ROUNDS]) expect(isAutoCouncil({ ...settings, rounds })).toBe(true);
   expect(isAutoCouncil(settings)).toBe(true);
   for (const rounds of [0, -1, 1.5, COUNCIL_ROUNDS + 1, "3", null, undefined]) expect(isAutoCouncil({ ...settings, rounds })).toBe(false);
   expect(isAutoCouncil({ ...settings, other: 1 })).toBe(false);
   expect(councilBudget()).toEqual({ gemini: 2, codex: 4, claude: 3, combined: 9 });
-  expect(councilBudget(3)).toEqual({ gemini: 4, codex: 10, claude: 7, combined: 21 });
+  expect(councilBudget(COUNCIL_ROUNDS)).toEqual({ gemini: 3, codex: 7, claude: 5, combined: 15 });
 });
