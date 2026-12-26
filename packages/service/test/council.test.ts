@@ -350,7 +350,7 @@ it("keeps old disclosures replayable and binds the new reply instructions to app
   const prior = councilPacket(f.original, "critique", manual, "unverified", 1);
   const current = await f.runner.preview(f.source, manual);
   expect(current.packet.message).toContain("No Markdown fences");
-  expect(current.packet.format).toBe(3);
+  expect(current.packet.format).toBe(4);
   expect(current.packet.message).toContain("Derive the expected result independently");
   expect(current.packet.message).toContain("try a concrete counterexample");
   expect(current.packet.message).toContain("Do not invent problems");

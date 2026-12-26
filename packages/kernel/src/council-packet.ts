@@ -43,14 +43,14 @@ const secret =
   /\b(?:sk-[\w-]{16,}|AIza[\w-]{30,}|gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}|AKIA[A-Z0-9]{16}|(?:Bearer|token)\s+[\w.~+\/-]{16,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}|(?:api[_-]?key|password|access[_-]?token|secret)\s*["']?\s*[:=]\s*["']?[^\s"']{6,})|-----BEGIN [\w ]*PRIVATE KEY-----/i;
 // Always inspect the original strings before JSON escaping can hide quoted
 // assignments. Formats 1 and 2 retain their original check for event replay.
-export function safeText(value: unknown, format: 1 | 2 | 3 = 3) {
+export function safeText(value: unknown, format: 1 | 2 | 3 | 4 = 4) {
   const serialized = JSON.stringify(value);
   function containsSecret(item: unknown): boolean {
     if (typeof item === "string") return secret.test(item);
     return !!item && typeof item === "object" && Object.values(item).some(containsSecret);
   }
   requireCouncil(
-    !secret.test(serialized) && (format !== 3 || !containsSecret(value)),
+    !secret.test(serialized) && (format < 3 || !containsSecret(value)),
     "Possible secret detected. Remove it and obtain a clean reviewed version before sharing."
   );
 }
@@ -72,9 +72,9 @@ export function councilPacket(
   phase: CriticPhase,
   selection: CouncilSelection,
   readiness: string,
-  format: 1 | 2 | 3 = 3
+  format: 1 | 2 | 3 | 4 = 4
 ): CouncilPreview {
-  requireCouncil(format === 1 || format === 2 || format === 3, "Unsupported Council disclosure");
+  requireCouncil([1, 2, 3, 4].includes(format), "Unsupported Council disclosure");
   const { route, effort, evidence } = selection;
   requireCouncil(
     ["manual", "automatic"].includes(route) &&
@@ -163,7 +163,8 @@ export function councilPacket(
           verdicts: run.council!.findings!.map(({ id }) => ({
             id,
             verdict: "addressed",
-            reason: "explanation"
+            reason: "explanation",
+            ...(format >= 4 ? { newReason: "" } : {})
           })),
           concerns: [example]
         })
@@ -176,7 +177,7 @@ export function councilPacket(
     "Reply only with JSON under 65536 UTF-8 bytes. Copy version, phase and reference exactly. Use only template fields. At most 8 " +
       (phase === "critique" ? "findings numbered F1, F2" : "new concerns numbered N1, N2") +
       " in order. Severity material or minor. Each text field at most 2000 characters. Include 1–8 unique references per item. Cite document or an attached ID. Give either an exact quote or a named document omission, leaving the other string empty. Withheld IDs are unavailable, even if mentioned in the answer.",
-    ...(format === 3
+    ...(format >= 3
       ? [
           phase === "critique"
             ? "Derive the expected result independently from the brief, constraints and clarifications. Check each required condition against what the answer actually says, even if marked met. Recompute quantities and try a concrete counterexample or boundary case. Check for unstated assumptions, contradictions, missing steps and unsupported claims."
@@ -184,6 +185,11 @@ export function councilPacket(
           ...(phase === "final" && run.council!.rounds
             ? [
                 "You may end in disagreement. Mark a finding addressed only if the answer now avoids the defect or a reason in the response shows it was wrong, and name that text or reason. A reply that only disagrees with you settles nothing. If you keep a finding open, say what the correction or the reply still misses."
+              ]
+            : []),
+          ...(phase === "final" && format >= 4
+            ? [
+                "For each finding you keep open, compare your reason with what its fields and the public response already say. Put in newReason only what they do not say yet: what the correction still gets wrong, why the reply does not hold up, or a new fact, example or quotation. If you would only say the same again, leave newReason empty. The finding stays open either way. Leave it empty for an addressed finding too."
               ]
             : []),
           ...(run.council?.earlier
@@ -319,9 +325,11 @@ export function criticReply(raw: string, packet: CouncilPreview, ids: string[]):
   else {
     exactRows(reply.verdicts, ids);
     for (const row of reply.verdicts) {
-      fields(row, "id verdict reason");
+      const explains = (packet.format ?? 1) >= 4;
+      fields(row, explains ? "id verdict reason newReason" : "id verdict reason");
       requireCouncil(["addressed", "disputed", "uncertain"].includes(row.verdict), "Invalid final verdict");
       bounded(row.reason);
+      if (explains && row.newReason !== "") bounded(row.newReason);
     }
     validateFindings(reply.concerns, packet);
   }

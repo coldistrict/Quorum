@@ -14,7 +14,8 @@ const counted = (findings: Finding[]): Finding[] =>
 const withoutReasons = <T extends { reason: string }>(rows: T[]): T[] => rows.map((row) => ({ ...row, reason: "" }));
 
 const finalOutline = (final: NonNullable<CouncilProjection["final"]>) => ({
-  verdicts: withoutReasons(final.verdicts), concerns: counted(final.concerns),
+  // Whether there was a new reason still counts, so an empty one stays empty.
+  verdicts: withoutReasons(final.verdicts).map((v) => (v.newReason ? { ...v, newReason: "…" } : v)), concerns: counted(final.concerns),
 });
 
 function councilOutline(c: CouncilProjection): CouncilProjection {

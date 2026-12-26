@@ -5,6 +5,7 @@ import {
   councilBudget,
   effectivePlanning,
   openPoints,
+  stoppedOnRepeat,
   withdrawnPoints,
   type CouncilAttempt,
   type CouncilPreview,
@@ -161,7 +162,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
                       <b>
                         {v.id} · {word(v.verdict)}
                       </b>{" "}
-                      {v.reason}
+                      {v.reason} {v.verdict !== "addressed" && v.newReason && v.newReason !== v.reason && <><b>New</b> {v.newReason}</>}
                     </p>
                   ))}
                   {!findings.length && <p>{verdicts ? "No new concerns." : "No findings."}</p>}
@@ -214,15 +215,18 @@ function StillOpen({ council, completed }: { council: CouncilProjection; complet
         {points.map((point) => (
           <li key={point.id}>
             <strong>
-              {[point.id, point.severity && word(point.severity), point.verdict === "new" ? "New" : word(point.verdict)].filter(Boolean).join(" · ")}
+              {[point.id, point.severity && word(point.severity), point.verdict === "new" ? "New" : word(point.verdict), point.repeated && "Nothing new"].filter(Boolean).join(" · ")}
             </strong>{" "}
             {point.reason}
+            {point.newReason && point.newReason !== point.reason && <><br /><strong>New</strong> {point.newReason}</>}
           </li>
         ))}
       </ul>
       {completed && <small>
-        {council.earlier ? `Codex and Claude could not settle these with Gemini in ${council.earlier.length + 1} rounds` : "There is no further round"},
-        so they are yours to judge. The full findings are below.
+        {stoppedOnRepeat(council)
+          ? "Gemini repeated its objection without a new reason, so another round was not started. What is left is yours to judge."
+          : `${council.earlier ? `Codex and Claude could not settle these with Gemini in ${council.earlier.length + 1} rounds` : "There is no further round"}, so they are yours to judge.`}{" "}
+        The full findings are below.
       </small>}
     </section>
   );

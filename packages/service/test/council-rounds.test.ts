@@ -11,12 +11,13 @@ import {
   isAutoCouncil,
   openPoints,
   outlineRun,
+  stoppedOnRepeat,
   withdrawnPoints,
   type CouncilPreview,
   type CriticPort,
   type Finding
 } from "@collab/contracts";
-import { EventStore, councilOrigin } from "@collab/kernel";
+import { EventStore, councilOrigin, councilPacket, criticReply } from "@collab/kernel";
 import { Coordinator } from "../src/coordinator.ts";
 import type { PlanningCall } from "../src/planning-runner.ts";
 import { changedBody, councilFixture, criticText, fakeCritic, finding, originalBody, type Scenario } from "./council-fixture.ts";
@@ -116,7 +117,7 @@ it("goes around again until Gemini accepts the correction", async () => {
   // The second round starts from the first correction and knows why it fell short.
   const task = f.task(5);
   expect(task.answer.body).toBe(`${changedBody} Correction 1.`);
-  expect(task.findings).toEqual([{ ...finding, followUp: "The password is still untested." }]);
+  expect(task.findings).toEqual([{ ...finding, followUp: "The password is still untested.\nThe password is still untested." }]);
   expect(task.earlierRounds).toEqual([{ decisions: f.council().earlier![0]!.outcome!.rows, refusals: [] }]);
   expect(f.calls[5]!.prompt).toContain("Do not agree only to end the discussion");
   expect(f.calls[0]!.prompt).not.toContain("earlierRounds");
@@ -139,7 +140,8 @@ it("ends after the last round if Gemini never agrees, and says what is left", as
   expect(f.current()).toMatchObject({ state: "completed_consensus" });
   expect(f.answer()).toMatchObject({ number: 3, body: `${changedBody} Correction 2.` });
   expect(councilStatus(f.council())).toBe("Gemini left 1 open after 2 rounds");
-  expect(openPoints(f.council())).toEqual([{ id: "F1", severity: "material", verdict: "disputed", reason: "I still see the defect." }]);
+  expect(openPoints(f.council())).toEqual([{ id: "F1", severity: "material", verdict: "disputed", reason: "I still see the defect.", newReason: "I still see the defect." }]);
+  expect(stoppedOnRepeat(f.council())).toBe(false);
   expect(f.council().attempts).toHaveLength(13);
   expect(councilStatus(outlineRun(f.current()).council!)).toBe(councilStatus(f.council()));
   const summary = councilSummary(f.current());
@@ -230,6 +232,89 @@ it("lets both reject a point each round, and Gemini concede", async () => {
   expect(councilStatus(f.council())).toBe("Gemini marked all addressed after 2 rounds");
   // It gave the point up, which is not the same as a correction.
   expect(withdrawnPoints(f.council())).toEqual([{ id: "F1", reason: "Reason 2." }]);
+});
+
+const again = (packet: CouncilPreview) => all(packet, "disputed", "I still see it.").map((v: object) => ({ ...v, newReason: "" }));
+
+it("stops when Gemini only repeats a point both rejected", async () => {
+  const f = await setup({ reject: true, check: (packet) => says(again(packet)) });
+  await f.wait();
+  expect(f.keys()).toEqual(["respond:codex", "respond:claude"]);
+  expect(f.sent).toHaveLength(2);
+  expect(f.current().state).toBe("completed_consensus");
+  // It ends in disagreement, not as if Gemini had been convinced.
+  expect(openPoints(f.council())).toEqual([
+    { id: "F1", severity: "material", verdict: "disputed", reason: "I still see it.", repeated: true }
+  ]);
+  expect(withdrawnPoints(f.council())).toEqual([]);
+  expect(councilStatus(f.council())).toBe("Gemini left 1 open");
+  expect(stoppedOnRepeat(f.council())).toBe(true);
+  expect(stoppedOnRepeat(outlineRun(f.current()).council!)).toBe(true);
+  expect(councilSummary(f.current())).toContain("Gemini repeated its objection without a new reason");
+  // It is asked what is new, but not told what its answer leads to.
+  expect(f.sent[1]!.message).toContain("Put in newReason only what they do not say yet");
+  expect(f.sent[1]!.message).not.toMatch(/another round|review ends|stops/i);
+  await f.restart();
+  await new Promise((done) => setTimeout(done, 100));
+  expect([f.calls.length, f.sent.length]).toEqual([2, 2]);
+  expect(f.store.verifyHashChain(f.id).ok).toBe(true);
+});
+
+it("stops when Gemini cannot say what a correction still misses", async () => {
+  const f = await setup({ check: (packet) => says(again(packet)) });
+  await f.wait();
+  expect(f.keys()).toEqual(round);
+  expect(f.answer()).toMatchObject({ number: 2, body: `${changedBody} Correction 1.` });
+  expect(stoppedOnRepeat(f.council())).toBe(true);
+});
+
+it("goes on while Codex and Claude are split, whoever repeats", async () => {
+  const f = await setup({ unchanged: true, check: (packet) => says(again(packet)) });
+  await f.wait();
+  expect(f.council().earlier![0]!.outcome!.rows.map((r) => r.decision)).toEqual(["unresolved"]);
+  expect(f.sent).toHaveLength(3);
+  expect(openPoints(f.council())[0]).not.toHaveProperty("repeated");
+});
+
+it("goes on for one point with something new, and takes the repeated one along", async () => {
+  const f = await setup({
+    reject: true, critique: [finding, point("F2")],
+    check: (packet) => says([
+      { id: "F1", verdict: "disputed", reason: "Same.", newReason: "" },
+      { id: "F2", verdict: "uncertain", reason: "Open.", newReason: "The reply overlooks a power cut." }
+    ])
+  });
+  await f.wait();
+  expect(f.sent).toHaveLength(3);
+  expect(f.task(2).findings.map((x: Finding) => x.followUp)).toEqual(["Same.", "Open.\nThe reply overlooks a power cut."]);
+  // After the last round there was none left to save.
+  expect(stoppedOnRepeat(f.council())).toBe(false);
+});
+
+it("goes on for a new serious concern, but not for a minor one, beside a repeat", async () => {
+  for (const [severity, checks] of [["material", 3], ["minor", 2]] as const) {
+    const f = await setup({ reject: true, check: (packet) => says(again(packet), [point("N1", { severity })]) });
+    await f.wait();
+    expect(f.sent).toHaveLength(checks);
+  }
+});
+
+it("takes a verdict from before new reasons were asked for as worth a round", async () => {
+  const f = await setup({ reject: true, check: (packet) => says(again(packet)) });
+  await f.wait();
+  const run = structuredClone(f.current());
+  const current = run.council!.packets.final!;
+  const verdict = { id: "F1", verdict: "disputed", reason: "Still there." };
+  const reply = (packet: CouncilPreview, row: object) => JSON.stringify({ version: 1, phase: "final", reference: packet.reference, ...says([row]) });
+  const older = councilPacket(run, "final", current, current.readiness, 3);
+  expect(older.message).not.toContain("newReason");
+  expect(criticReply(reply(older, verdict), older, ["F1"])).toMatchObject({ verdicts: [verdict] });
+  expect(() => criticReply(reply(older, { ...verdict, newReason: "" }), older, ["F1"])).toThrow();
+  expect(() => criticReply(reply(current, verdict), current, ["F1"])).toThrow();
+  for (const newReason of [" ", null, 1, "x".repeat(2001)])
+    expect(() => criticReply(reply(current, { ...verdict, newReason }), current, ["F1"])).toThrow();
+  delete run.council!.final!.verdicts[0]!.newReason;
+  expect(openPoints(run.council!)[0]).not.toHaveProperty("repeated");
 });
 
 it("keeps one repair for each reviewer over all rounds", async () => {

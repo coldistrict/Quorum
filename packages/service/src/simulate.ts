@@ -183,7 +183,7 @@ export function simulatedCritic(options: SimulationOptions): CriticPort {
           reference,
           ...(phase === "critique"
             ? { findings: [finding] }
-            : { verdicts: [{ id: "F1", verdict: "addressed", reason: "Simulated." }], concerns: [] })
+            : { verdicts: [{ id: "F1", verdict: "addressed", reason: "Simulated.", newReason: "" }], concerns: [] })
         }),
         identity: { model: packet.model, effort: packet.effort }
       };

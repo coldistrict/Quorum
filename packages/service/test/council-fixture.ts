@@ -13,9 +13,10 @@ export const finding: Finding = {
 };
 export const originalBody = "Codex should inspect src/recovery.ts and test the proposed plan.";
 export const changedBody = "Replay the last saved task and test recovery after a restart.";
-export function criticText(packet: CouncilPreview, extra = {}) {
+/** A verdict counts as having something new unless the test says otherwise. */
+export function criticText(packet: CouncilPreview, extra: object = {}) {
   const { reference, phase } = packet;
-  return JSON.stringify({
+  const reply: any = {
     version: 1,
     phase,
     reference,
@@ -28,7 +29,9 @@ export function criticText(packet: CouncilPreview, extra = {}) {
           concerns: [{ ...finding, id: "N1", issue: "The revision introduces a new race" }]
         }),
     ...extra
-  });
+  };
+  if (packet.format! >= 4) reply.verdicts = reply.verdicts?.map((v: any) => ({ ...v, newReason: v.newReason ?? v.reason }));
+  return JSON.stringify(reply);
 }
 export interface Scenario {
   reject?: boolean;

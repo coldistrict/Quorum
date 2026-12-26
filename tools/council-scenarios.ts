@@ -61,6 +61,12 @@ const cases: Trial[] = [
     expected: [3, 10]
   },
   { name: "Both reviewers independently reaffirm", primary: { reject: true }, expected: [3, 4] },
+  {
+    name: "Gemini only repeats a rejected point",
+    primary: { reject: true },
+    final: { verdicts: [{ id: "F1", verdict: "disputed", reason: "Still not covered.", newReason: "" }], concerns: [] },
+    expected: [2, 2]
+  },
   { name: "Gemini concedes a rejected point", primary: { reject: true }, final: resolved, expected: [2, 2] },
   {
     name: "Mixed severities with one public decision",
@@ -317,6 +323,8 @@ try {
         // What stays open and what was given up are listed apart from what was corrected.
         await expect.poll(async () => [(await texts(".council-open li")).length, (await texts(".council-withdrawn li")).length])
           .toEqual([openPoints(c).length, withdrawnPoints(c).length]);
+        const early = (await texts(".council-open")).join("").includes("another round was not started");
+        assert.equal(early, t.name === "Gemini only repeats a rejected point");
         if (t.name === "Gemini concedes a rejected point") assert.equal(withdrawnPoints(c).length, 1);
         const confirmations = c.attempts.filter((a) => a.role === "gemini" && a.identity?.reported);
         await expect.poll(async () =>

@@ -147,13 +147,18 @@ export function capacity(c: CouncilProjection, stage: CouncilStage) {
 }
 
 /**
- * Goes around once more with what is still open, if anything material is and the
- * review has a round, calls and time left for it. Everything here follows from
- * saved events alone, so a replay takes the same turns.
+ * Goes around once more with what is still open, if anything material is that
+ * Gemini did not just repeat, and the review has a round, calls and time left for
+ * it. Everything here follows from saved events alone, so a replay takes the same turns.
  */
 function nextRound(c: CouncilProjection, open: Finding[]) {
   const done = (c.earlier?.length ?? 0) + 1;
-  if (done >= (c.rounds ?? 1) || !open.some((f) => f.severity === "material") || capacity(c, "respond:codex"))
+  const repeated = c.final ? openPoints(c).filter((p) => p.repeated).map((p) => p.id) : [];
+  if (
+    done >= (c.rounds ?? 1) ||
+    !open.some((f) => f.severity === "material" && !repeated.includes(f.id)) ||
+    capacity(c, "respond:codex")
+  )
     return false;
   const { findings, responses, proposal, checks, outcome, final, packets } = c;
   c.earlier = [
@@ -184,10 +189,10 @@ function nextRound(c: CouncilProjection, open: Finding[]) {
 function stillOpen(c: CouncilProjection): Finding[] {
   const known = [...(c.earlier ?? []), c].flatMap((r) => r.findings ?? []);
   let last = Math.max(0, ...known.map((f) => Number(f.id.slice(1))));
-  return openPoints(c).map(({ id, verdict, reason }) =>
+  return openPoints(c).map(({ id, verdict, reason, newReason }) =>
     verdict === "new"
       ? { ...c.final!.concerns.find((f) => f.id === id)!, id: "F" + ++last }
-      : { ...c.findings!.find((f) => f.id === id)!, followUp: reason }
+      : { ...c.findings!.find((f) => f.id === id)!, followUp: [reason, newReason].filter(Boolean).join("\n") }
   );
 }
 
@@ -353,7 +358,7 @@ function approve(run: RunProjection, packet: CouncilPreview) {
   );
   if (c.automatic) {
     check(
-      (packet.format === 2 || packet.format === 3) &&
+      [2, 3, 4].includes(packet.format!) &&
         packet.route === "automatic" &&
         packet.effort === run.goal!.autoCouncil!.effort &&
         packet.evidence.length === 0 &&

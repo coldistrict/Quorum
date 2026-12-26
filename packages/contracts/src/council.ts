@@ -57,7 +57,7 @@ export function councilBudget(rounds = 1) {
 }
 export interface CouncilPreview extends CouncilSelection {
   /** Missing on the original packet format. Older disclosures replay byte-for-byte. */
-  format?: 2 | 3;
+  format?: 2 | 3 | 4;
   phase: CriticPhase;
   model: string;
   readiness: string;
@@ -81,6 +81,8 @@ export interface CriticVerdict {
   id: string;
   verdict: "addressed" | "disputed" | "uncertain";
   reason: string;
+  /** What a finding kept open adds to what was said before, "" if nothing. Missing before format 4. */
+  newReason?: string;
 }
 export interface Disposition {
   id: string;
@@ -162,16 +164,45 @@ export function roundAttempts(c: CouncilProjection): CouncilAttempt[] {
   return c.attempts.slice(c.from ?? 0);
 }
 
+export interface OpenPoint {
+  id: string;
+  severity: Finding["severity"] | undefined;
+  verdict: string;
+  reason: string;
+  newReason?: string;
+  /** Gemini kept it open without anything new. Going around again would only repeat it. */
+  repeated?: true;
+}
+
 /** What Gemini's latest final check left open: findings it still disputes, then new ones. */
-export function openPoints(c: CouncilProjection) {
+export function openPoints(c: CouncilProjection): OpenPoint[] {
   const round = [...(c.earlier ?? []), c].findLast((r) => r.final);
-  const severity = (id: string) => round?.findings?.find((f) => f.id === id)?.severity;
   return [
     ...(round?.final?.verdicts ?? [])
       .filter((v) => v.verdict !== "addressed")
-      .map((v) => ({ id: v.id, severity: severity(v.id), verdict: v.verdict as string, reason: v.reason })),
+      .map(({ id, verdict, reason, newReason }) => {
+        // Where Codex and Claude are split, one of them still shares Gemini's view.
+        const split = round?.outcome?.rows.find((r) => r.id === id)?.decision === "unresolved";
+        return {
+          id,
+          severity: round?.findings?.find((f) => f.id === id)?.severity,
+          verdict,
+          reason,
+          ...(newReason ? { newReason } : {}),
+          ...(newReason === "" && !split ? { repeated: true as const } : {})
+        };
+      }),
     ...(round?.final?.concerns ?? []).map((f) => ({ id: f.id, severity: f.severity, verdict: "new", reason: f.issue }))
   ];
+}
+
+/** A round was left, but everything material still open was only repeated. */
+export function stoppedOnRepeat(c: CouncilProjection): boolean {
+  const material = openPoints(c).filter((p) => p.severity === "material");
+  return (
+    c.stage === "finish" && !!c.final && (c.earlier?.length ?? 0) + 1 < (c.rounds ?? 1) &&
+    material.length > 0 && material.every((p) => p.repeated)
+  );
 }
 
 /**
@@ -260,7 +291,8 @@ function roundSummary(r: CouncilRound): string[] {
           return reply ? role + " · " + reply.decision + " · " + reply.reason : "";
         }),
         row ? row.decision + " · " + row.reason : f.severity === "material" ? "Open" : "",
-        verdict ? "Gemini · " + verdict.verdict + " · " + verdict.reason : r.final ? "New open critic note" : ""
+        verdict ? "Gemini · " + verdict.verdict + " · " + verdict.reason : r.final ? "New open critic note" : "",
+        verdict?.newReason && verdict.verdict !== "addressed" ? "New · " + verdict.newReason : ""
       ]
         .filter(Boolean)
         .join("\n");
@@ -285,7 +317,8 @@ export function councilSummary(run: RunProjection): string {
         : "Automated critic",
     ...(c.earlier ?? []).flatMap((r, index) => [`Round ${index + 1}`, ...roundSummary(r)]),
     c.earlier ? "Round " + (c.earlier.length + 1) : "",
-    ...roundSummary(c)
+    ...roundSummary(c),
+    stoppedOnRepeat(c) ? "No further round: Gemini repeated its objection without a new reason." : ""
   ]
     .filter(Boolean)
     .join("\n\n");

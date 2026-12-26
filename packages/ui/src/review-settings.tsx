@@ -87,7 +87,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
           <small id="automatic-summary">
             {automatic ? <>
               After both reviewers agree, Gemini critiques the answer. If it finds something material, Codex and Claude
-              respond and Gemini checks again, until all three agree or after {COUNCIL_ROUNDS} rounds. What Gemini still
+              respond and Gemini checks again, for at most {COUNCIL_ROUNDS} rounds. It ends sooner if all three agree or Gemini has nothing new to add. What Gemini still
               disputes then stays open for you.
               <br />
               Starting shares the brief, constraints, conditions, clarifications and agreed text with Google.
