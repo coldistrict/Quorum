@@ -1,6 +1,6 @@
 import { antigravity } from "@collab/adapters";
-import { effectivePlanning, type CriticPort } from "@collab/contracts";
-import { fields } from "@collab/kernel";
+import { effectivePlanning, outlineRun, type CriticPort } from "@collab/contracts";
+import { councilId, fields } from "@collab/kernel";
 import { openDesktopStep } from "./desktop.ts";
 import { CodexAppServerClient, codexBinary as installedCodex } from "@collab/adapters";
 import {
@@ -218,6 +218,8 @@ export function createCollabServer(options: CollabServerOptions) {
   const directoryPicker = options.directoryPicker ?? pickNativeDirectory;
   let directoryPickerActive = false;
   const feed = new EventFeed((runId) => store.projection(runId).goal ? projectionForView(runId) : null);
+  /** Finished reviews no longer change, so what a list shows of them is kept. */
+  const outlines = new Map<string, { seq: number; json: string }>();
   // A replaced session keeps nothing, including a stream it opened earlier.
   sessions.onRevoked = () => feed.end();
   // Transient live-observability feed: bounded per-run ring, streamed over
@@ -348,8 +350,9 @@ export function createCollabServer(options: CollabServerOptions) {
     // Gemini review to hand on to. It is over when it gives up its turn.
     if (run.completedAt && slot?.holds(id)) return;
     if (run.completedAt && run.goal?.workflow === "planning" && run.goal.autoCouncil) {
-      const next = store.listRunIds().find((other) => store.projection(other).goal?.council?.runId === id);
-      if (next) run = projectionForView(next) as RunProjection;
+      const answer = run.planning?.documents.at(-1);
+      const next = answer && councilId(id, answer.revision);
+      if (next && store.projection(next).goal) run = projectionForView(next) as RunProjection;
     }
     const kind = noticeKind(run);
     const key = kind && [kind, run.actions.at(-1)?.id ?? run.completedAt ?? run.seq].join(" ");
@@ -394,6 +397,7 @@ export function createCollabServer(options: CollabServerOptions) {
   function publish(runId: string): void {
     // A Council can wait for its turn before it has any events of its own.
     if (!store.projection(runId).goal) return;
+    outlines.delete(runId);
     feed.changedReview(runId);
     noteChange(runId);
   }
@@ -409,10 +413,19 @@ export function createCollabServer(options: CollabServerOptions) {
     };
   }
 
-  /** The history can be tens of megabytes, so it is encoded one run at a time. */
+  function outlineOf(runId: string): string {
+    const seq = store.projectionSeq(runId);
+    const made = outlines.get(runId);
+    if (made?.seq === seq) return made.json;
+    const run = projectionForView(runId) as RunProjection;
+    const json = JSON.stringify(outlineRun(run));
+    if (run.completedAt) outlines.set(runId, { seq, json });
+    return json;
+  }
+
+  /** Every page reads this when it opens and when the Mac wakes. */
   function sendRuns(response: ServerResponse): void {
-    const parts = store.listRunIds().map((runId, i) =>
-      Buffer.from((i ? "," : "[") + JSON.stringify(projectionForView(runId))));
+    const parts = store.listRunIds().map((runId, i) => Buffer.from((i ? "," : "[") + outlineOf(runId)));
     parts.push(Buffer.from(parts.length ? "]" : "[]"));
     response.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
@@ -517,6 +530,14 @@ export function createCollabServer(options: CollabServerOptions) {
       if (request.method === "GET" && url.pathname === "/api/runs") {
         sessionFor(request);
         sendRuns(response);
+        return;
+      }
+      const oneRun = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)$/);
+      if (request.method === "GET" && oneRun) {
+        sessionFor(request);
+        const run = projectionForView(oneRun[1]!);
+        if (!run.goal) json(response, 404, { error: "RUN_NOT_FOUND" });
+        else json(response, 200, run);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/projects") {

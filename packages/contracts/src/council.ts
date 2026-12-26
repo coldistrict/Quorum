@@ -145,7 +145,9 @@ export function councilStatus(c: CouncilProjection) {
     const name = c.stage === "critique" ? "critique" : "final check";
     const packet = c.packets[c.stage];
     if (!packet && c.automatic) return "Checking Gemini readiness for " + name;
-    return !packet ? "Preview " + name : packet.route === "manual" ? "Import " + name : "Checking " + name;
+    if (!packet) return "Preview " + name;
+    if (packet.route === "manual") return "Import " + name;
+    return c.stage === "critique" ? "Gemini is reviewing the answer" : "Gemini is checking the final response";
   }
   if (c.stage === "reconcile") return "Codex is reconciling the findings";
   const reviewer = c.stage.endsWith("codex") ? "Codex" : "Claude";

@@ -32,6 +32,12 @@ export function applyFields(form: HTMLFormElement, fields: Record<string, string
   if (typeof profile === "string") {
     form.querySelector<HTMLInputElement>(`input[name="planningProfile"][value="${CSS.escape(profile)}"]`)?.click();
   }
+  // A name can only have been typed for a project of its own, which shows its field.
+  const project = form.querySelector<HTMLSelectElement>("#recent-project");
+  if (project && fields.projectName !== undefined && !project.value) {
+    project.value = "fresh";
+    project.dispatchEvent(new Event("change", { bubbles: true }));
+  }
   setTimeout(() => {
     for (const element of Array.from(form.elements) as HTMLInputElement[]) {
       const value = fields[element.name];

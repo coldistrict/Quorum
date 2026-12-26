@@ -8,6 +8,7 @@ import {
   type RunProjection
 } from "@collab/contracts";
 import { councilLabel, effortLabel, humanize, Icon, formatClock, PROVIDER_NAME, ReportedSettings, seconds, Timer } from "./ui.tsx";
+import { useClock } from "./clock.ts";
 import { projectName } from "./projects.tsx";
 
 const STAGE_NAME: Record<string, string> = {
@@ -23,13 +24,16 @@ const word = (value: string) => WORD[value] ?? humanize(value).replace(/^./, (le
 
 export function CouncilActivity({ run }: { run: RunProjection }) {
   const c = run.council!;
+  // A finished call is added when it ends, so count the one that is running.
+  const running = run.completedAt ? undefined : c.attempts.find((a) => a.status === "active");
+  const used = useClock(() => spent(c.usedMs + (running ? Math.max(0, Date.now() - running.started) : 0)), 5000);
   return (
     <aside class={run.completedAt ? "activity-rail council council-done" : "activity-rail council"} aria-label="Council activity">
       <section class="card activity-card">
         <h3>Council activity</h3>
         <p role="status">{run.completedAt ? "" : run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
         <small title="Checking the connection counts toward each call’s limit of six minutes. Time waiting for you does not count.">
-          {c.attempts.length} of 9 calls · {spent(c.usedMs)} of 60 min used
+          {c.attempts.length} of 9 calls · {used} of 60 min used
         </small>
         <ol class="council-log">
           {c.attempts.map((a) => (

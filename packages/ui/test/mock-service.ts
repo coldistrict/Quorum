@@ -3,7 +3,7 @@
 import { createReadStream, existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
-import type { RunProjection } from "@collab/contracts";
+import { outlineRun, type RunProjection } from "@collab/contracts";
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -47,7 +47,7 @@ export async function mockService(options: { ui?: string; runs?: RunProjection[]
       if (special.body !== undefined || special.status) return reply(special.body ?? {}, special.status ?? 200);
     }
     if (path === "/bootstrap" || path === "/session/restore") return reply({ csrf: "token" });
-    if (path === "/api/runs" && method === "GET") return reply(state.runs);
+    if (path === "/api/runs" && method === "GET") return reply(state.runs.map(outlineRun));
     if (path === "/api/system") return reply(state.system);
     if (path === "/api/projects") return reply([]);
     if (path === "/api/ui-state") {

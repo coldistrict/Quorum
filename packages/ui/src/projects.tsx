@@ -28,6 +28,15 @@ export function projectName(run: RunProjection) {
   return run.planning.documents.at(-1)?.title || firstLine(goal?.goal ?? "").slice(0, 56) || "Saved project";
 }
 
+/**
+ * Briefs often begin alike, or with small talk. Once a review is over its
+ * answer says best what it was about; until then the brief does.
+ */
+export function taskTitle(run: RunProjection): string {
+  const answer = (run.completedAt || run.council) && run.planning?.documents.at(-1)?.title;
+  return answer || firstLine(run.goal?.goal ?? "") || run.runId;
+}
+
 const spaced = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
@@ -129,11 +138,11 @@ const Task = memo(function Task({ run, selected, gemini, onSelect }: {
             {" · "}{new Date(run.goal!.createdAt).toLocaleDateString()}
           </span>}
           <span class="run-item-goal">
-            {firstLine(run.goal?.goal ?? "") || run.runId}
+            {taskTitle(run)}
           </span>
           {run.council && <small class="run-item-council">
             {!gemini && "Council · "}
-            v{run.planning!.documents[0]!.number} · Both approved · {run.goal?.completionEvidence.length ? "Requirements met" : "No requirements"}
+            v{run.planning!.documents[0]!.number}{run.goal?.completionEvidence.length ? " · Requirements met" : ""}
           </small>}
           <span class="run-item-meta">
             <span class={`run-item-status tone-${status.tone}`}>

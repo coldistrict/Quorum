@@ -237,7 +237,8 @@ try {
   const history = page.getByRole("button", { name: /^Collaborations \d+$/ });
   await expect(history).toHaveAttribute("aria-expanded", "false");
   await history.click();
-  await page.getByRole("button", { name: /Create the first review fixture\./ }).click();
+  // A finished review is named by its answer, and its brief is in the tooltip.
+  await page.locator('.run-item[title="Create the first review fixture."]').click();
   await expect(history).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#run-goal-heading")).toHaveText("Create the first review fixture.");
 

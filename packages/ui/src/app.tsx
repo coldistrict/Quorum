@@ -16,7 +16,7 @@ import { describeError } from "./errors.ts";
 import type { LiveMessage } from "./execution.tsx";
 import { lazy, memo, useStable } from "./render.tsx";
 import { RunContext, RunHeader } from "./run-header.tsx";
-import { mergeRun, pressureNote, type SystemState } from "./runs.ts";
+import { mergeHistory, mergeRun, pressureNote, type SystemState } from "./runs.ts";
 import { Sidebar } from "./sidebar.tsx";
 import { THEME_KEY, readTheme, type Theme } from "./theme.ts";
 
@@ -61,7 +61,7 @@ export function App() {
   const [draftLoaded, setDraftLoaded] = useState(false);
   const listeners = useRef(new Set<(message: LiveMessage) => void>()).current;
   const tell = (message: LiveMessage) => listeners.forEach((listener) => listener(message));
-  const { ready, connected, post, reconnect } = useConnection({
+  const { ready, connected, get, post, reconnect } = useConnection({
     load: refresh,
     events: {
       // Keep history targets steady while background runs stream updates.
@@ -133,6 +133,21 @@ export function App() {
     () => runs.find((run) => run.runId === selectedRunId) ?? null,
     [runs, selectedRunId],
   );
+  // The history lists finished reviews without their text. One is read in full
+  // the first time it is opened, and then kept.
+  const opened = selected && !selected.outline ? selected : null;
+  const [unread, setUnread] = useState<string | null>(null);
+  const [readAgain, setReadAgain] = useState(0);
+  useEffect(() => {
+    if (!ready || !selected?.outline) return;
+    let wanted = true;
+    setUnread(null);
+    get<RunProjection>(`/api/runs/${encodeURIComponent(selected.runId)}`, "This review could not be read.")
+      .then((run) => setRuns((current) => mergeRun(current, run)))
+      .catch(() => { if (wanted) setUnread(selected.runId); });
+    return () => { wanted = false; };
+  }, [ready, selected?.outline, selected?.runId, selected?.seq, readAgain]);
+  useEffect(() => { if (connected && unread) setReadAgain((n) => n + 1); }, [connected]);
   // Follow a live handoff once. History, Return to source and an open
   // composer must never be pulled away by an unrelated background review.
   const linkedCouncil = runs.find(run => selected && run.goal?.council?.runId === selected.runId);
@@ -152,7 +167,7 @@ export function App() {
   const heroComposer = !selected;
   const dialogComposer = Boolean(selected) && creatorOpen;
   function focusSelectedRun(): void {
-    if (selected && focusRun.current) {
+    if (opened && focusRun.current) {
       focusRun.current = false;
       // Another task starts at its top, wherever the last one was scrolled to.
       window.scrollTo(0, 0);
@@ -163,7 +178,7 @@ export function App() {
     // A native dialog restores its opener when it closes. Focus the new run
     // after that restoration, or immediately when navigating without a dialog.
     if (!document.querySelector(".composer-dialog[open]")) focusSelectedRun();
-  }, [selected?.runId, dialogComposer]);
+  }, [opened?.runId, dialogComposer]);
 
   async function runAction<T>(path: string, failure: string, payload?: unknown): Promise<T | null> {
     if (!selected) return null;
@@ -190,15 +205,7 @@ export function App() {
       read<RunProjection[]>("/api/runs", "Unable to load collaboration history."),
       read<SystemState>("/api/system", "Unable to load collaboration history."),
     ]);
-    setRuns((current) => {
-      const latest = new Map(current.map((run) => [run.runId, run]));
-      const incoming = new Set(next.map((run) => run.runId));
-      return [...current.filter((run) => !incoming.has(run.runId)), ...next.map((run) => {
-        const saved = latest.get(run.runId);
-        // An unchanged review keeps its object, so nothing about it renders again.
-        return saved && (saved.seq > run.seq || saved.seq === run.seq && saved.planning && saved.completedAt) ? saved : run;
-      })];
-    });
+    setRuns((current) => mergeHistory(current, next));
     setSystem(state);
     const wanted = drafts.current!.state.selectedRunId;
     const linked = new URLSearchParams(location.search).get("run");
@@ -512,10 +519,10 @@ export function App() {
   const composerRuns = useRef(runs);
   if (composing) composerRuns.current = runs;
   const councilSource = runs.find((run) => run.runId === selected?.goal?.council?.runId);
-  const council = useMemo(() => selected?.planning && (
-    <CouncilPanel key={selected.council?.stage ?? "invite"} run={selected} post={post} open={actions.openCouncil}
+  const council = useMemo(() => opened?.planning && (
+    <CouncilPanel key={opened.council?.stage ?? "invite"} run={opened} post={post} open={actions.openCouncil}
       linked={linkedCouncil} source={councilSource} />
-  ), [selected, linkedCouncil, councilSource]);
+  ), [opened, linkedCouncil, councilSource]);
 
   if (fatalError) {
     return (
@@ -608,37 +615,48 @@ export function App() {
             </div>
           ) : null}
 
-          {selected ? (
-            <div class="run-workspace" key={selected.runId}>
+          {opened ? (
+            <div class="run-workspace" key={opened.runId}>
               <Header
                 connected={connected}
-                run={selected}
+                run={opened}
                 exportOutcome={exportOutcome}
                 onContinue={actions.continueRun}
                 onCancel={actions.cancelRun}
-                cancelling={cancelling === selected.runId}
+                cancelling={cancelling === opened.runId}
                 onExport={actions.exportRun}
               />
-              {selected.goal?.continuation && <button type="button" class="parent-link" onClick={() => {
+              {opened.goal?.continuation && <button type="button" class="parent-link" onClick={() => {
                 focusRun.current = true;
-                setSelectedRunId(selected.goal!.continuation!.runId);
-              }}><CornerDownRight size={14}/> Continued from {runs.find(r => r.runId === selected.goal?.continuation?.runId)?.planning?.documents.at(-1)?.title || "an earlier answer"}</button>}
-              {selected.actions.length ? (
-                <Decisions actions={selected.actions} heldForMemory={selected.waitingForMemory} onRetry={actions.retryPreflight} onAction={actions.decideAction} />
+                setSelectedRunId(opened.goal!.continuation!.runId);
+              }}><CornerDownRight size={14}/> Continued from {runs.find(r => r.runId === opened.goal?.continuation?.runId)?.planning?.documents.at(-1)?.title || "an earlier answer"}</button>}
+              {opened.actions.length ? (
+                <Decisions actions={opened.actions} heldForMemory={opened.waitingForMemory} onRetry={actions.retryPreflight} onAction={actions.decideAction} />
               ) : null}
-              {selected.planning ? (
+              {opened.planning ? (
                 <div class="study">
-                  {selected.council ? <CouncilLog run={selected}/> : <Activity run={selected} connected={connected} post={post} />}
+                  {opened.council ? <CouncilLog run={opened}/> : <Activity run={opened} connected={connected} post={post} />}
                   <div class="reading-pane">
-                    <Reading connected={connected} run={selected} onExport={actions.exportRun} council={council} />
+                    <Reading connected={connected} run={opened} onExport={actions.exportRun} council={council} />
                   </div>
                 </div>
               ) : (
-                <Execution run={selected} ready={ready} listen={actions.listen} onAsk={actions.askAdvisor} />
+                <Execution run={opened} ready={ready} listen={actions.listen} onAsk={actions.askAdvisor} />
               )}
               <div class="sr-only" role="status" aria-live="polite">
-                Collaboration status: {selectedStatus?.label}. State {humanize(selected.state)}.
+                Collaboration status: {selectedStatus?.label}. State {humanize(opened.state)}.
               </div>
+            </div>
+          ) : null}
+
+          {selected?.outline ? (
+            <div class="run-opening" key={selected.runId}>
+              {unread === selected.runId ? (
+                <div class="banner banner-warn" role="alert">
+                  <p>This review could not be opened. It is still saved.</p>
+                  <button type="button" class="btn btn-sm" onClick={() => setReadAgain((n) => n + 1)}>Try again</button>
+                </div>
+              ) : <p role="status">Opening the review…</p>}
             </div>
           ) : null}
 

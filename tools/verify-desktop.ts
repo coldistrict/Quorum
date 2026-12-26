@@ -1199,7 +1199,8 @@ export async function finished(app: Driven, goal?: string) {
     60_000
   );
   const runs = await app.eval<any[]>(page.runs);
-  return runs.find((run) => run.completedAt && (!goal || run.goal.goal === goal));
+  const { runId } = runs.find((run) => run.completedAt && (!goal || run.goal.goal === goal));
+  return app.eval<any>(`return await (await fetch('/api/runs/${runId}')).json()`);
 }
 
 export async function runChecks(all: Check[], filters: string[]) {

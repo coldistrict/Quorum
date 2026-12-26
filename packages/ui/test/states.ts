@@ -363,6 +363,98 @@ check("a brief too long to be kept as a draft says so", async ({ page, service, 
   await expect(page.getByRole("alert")).toContainText("too long to keep as a draft");
 });
 
+/* ---------- reading one review at a time ---------- */
+
+const readings = (service: Service, id: string) =>
+  service.state.requests.filter(({ method, path }) => method === "GET" && path === "/api/runs/" + id).length;
+
+check("a review is read when it is opened, once, and survives a new connection", async ({ page, service, open }) => {
+  service.state.runs = [finishedRun("run_one"), finishedRun("run_two"), finishedRun("run_three")];
+  await open();
+  const answer = page.locator(".reading-pane");
+  await expect(answer).toContainText("A practical starting plan");
+  assert.deepEqual(["run_one", "run_two", "run_three"].map((id) => readings(service, id)), [1, 0, 0]);
+  await page.locator(".run-item").nth(1).click();
+  await expect(page.locator("#run-goal-heading")).toContainText("Task run_two");
+  await expect(page.locator("#run-goal-heading")).toBeFocused();
+  await page.locator(".run-item").nth(0).click();
+  await expect(page.locator("#run-goal-heading")).toContainText("Task run_one");
+  assert.deepEqual(["run_one", "run_two", "run_three"].map((id) => readings(service, id)), [1, 1, 0]);
+  // Waking the Mac reads the list again. The open review stays as it is, down to its elements.
+  await page.evaluate(() => document.querySelector(".reading-pane")!.setAttribute("data-kept", "yes"));
+  const lists = () => service.state.requests.filter(({ path }) => path === "/api/runs").length;
+  const before = lists();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("quorum-command", { detail: "wake" })));
+  await expect.poll(lists).toBe(before + 1);
+  await page.waitForTimeout(200);
+  await expect(answer).toHaveAttribute("data-kept", "yes");
+  assert.deepEqual(["run_one", "run_two", "run_three"].map((id) => readings(service, id)), [1, 1, 0]);
+});
+
+check("a slow reading says so, and an earlier one never takes over the page", async ({ page, service }) => {
+  service.state.runs = [finishedRun("run_slow"), finishedRun("run_quick")];
+  service.state.answer = (method, path) => method === "GET" && path === "/api/runs/run_slow" ? { delay: 1200 } : undefined;
+  await page.goto(service.launchUrl);
+  await expect(page.getByText("Opening the review…")).toBeVisible();
+  await page.locator(".run-item").nth(1).click();
+  const title = page.locator("#run-goal-heading");
+  await expect(title).toContainText("Task run_quick");
+  await page.waitForTimeout(1500);
+  await expect(title).toContainText("Task run_quick");
+  // It did arrive, so going back needs no wait.
+  await page.locator(".run-item").nth(0).click();
+  await expect(title).toContainText("Task run_slow", { timeout: 500 });
+  assert.equal(readings(service, "run_slow"), 1);
+});
+
+check("a review that cannot be read offers another try", async ({ page, service }) => {
+  service.state.runs = [finishedRun("run_done")];
+  let broken = true;
+  service.state.answer = (method, path) => broken && method === "GET" && path === "/api/runs/run_done" ? { status: 500, body: { error: "BROKEN" } } : undefined;
+  await page.goto(service.launchUrl);
+  await expect(page.getByRole("alert")).toContainText("could not be opened. It is still saved.");
+  broken = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator("#run-goal-heading")).toContainText("Task run_done");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+check("a session that expired is renewed when a review is opened", async ({ page, service, open }) => {
+  service.state.runs = [finishedRun("run_one"), finishedRun("run_two")];
+  await open();
+  await expect.poll(() => saves(service).length).toBeGreaterThan(0);
+  await page.waitForTimeout(5100); // Renewals closer together than this are refused.
+  let expired = true;
+  service.state.answer = (_method, path) => {
+    if (path === "/bootstrap") expired = false;
+    return expired && path.startsWith("/api/runs/") ? { status: 403, body: { error: "SESSION_INVALID_OR_EXPIRED" } } : undefined;
+  };
+  await page.locator(".run-item").nth(1).click();
+  await expect(page.locator("#run-goal-heading")).toContainText("Task run_two");
+  assert.equal(expired, false);
+});
+
+check("finished reviews with the same brief are told apart by their answers", async ({ page, service, open }) => {
+  const goal = "I have a lot of tokens. You know me a bit.";
+  const [one, two] = [finishedRun("run_one", { goal }), finishedRun("run_two", { goal })];
+  two.planning!.documents[0]!.title = "Another plan altogether";
+  service.state.runs = [one, two];
+  await open();
+  await expect(page.locator(".run-item-goal")).toHaveText(["A practical starting plan", "Another plan altogether"]);
+  await expect(page.locator(".run-item").first()).toHaveAttribute("title", goal);
+  // The words of the brief still find both.
+  await page.getByLabel("Search projects and tasks").fill("lot of tokens");
+  await expect(page.locator(".run-item")).toHaveCount(2);
+});
+
+check("the name typed for a new project comes back with the draft", async ({ page, service, open }) => {
+  service.state.uiState = { goal: "Half a thought", fields: { projectName: "Garden", planningProfile: "standard" } };
+  await open();
+  await expect(brief(page)).toHaveValue("Half a thought");
+  await expect(page.getByLabel("Recent projects")).toHaveValue("fresh");
+  await expect(page.getByLabel("Project name")).toHaveValue("Garden");
+});
+
 /* ---------- connection ---------- */
 
 check("a session that expires while the window reconnects is renewed instead of hanging", async ({ page, service, open }) => {

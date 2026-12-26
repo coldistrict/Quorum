@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import type { ProviderRole, RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "../src/history.ts";
-import { planningElapsedMs } from "@collab/contracts";
+import { outlineRun, planningElapsedMs } from "@collab/contracts";
 import { bodyText } from "../src/actions.tsx";
+import { projectName, taskTitle } from "../src/projects.tsx";
+import { mergeHistory, mergeRun } from "../src/runs.ts";
 import { runStatus } from "../src/ui.tsx";
 import { challengeLabel, completedRounds, planningStages, stillFinishing } from "../src/stages.ts";
 import { bothDrafting, callSteps, draft, finishedRun, planningRun, review, roles, step, waitingRun, working } from "./projections.ts";
@@ -192,6 +194,46 @@ check("a Council that ended early says so in a few words, and why in its panel",
   assert.equal(label("The reviewers did not agree. The original answer stands and Gemini received no final response."), "Reviewers did not agree");
   assert.equal(label("Cancelled by user · no further exchange"), "Cancelled");
   assert.equal(label("codex · respond:codex · invalid. No further calls."), "Stopped early");
+});
+
+check("a list shows the same of a review without its text", () => {
+  const partial = finishedRun("run_partial");
+  partial.planning!.status = "partial";
+  const named = finishedRun("run_named");
+  named.goal!.projectName = "A project";
+  for (const run of [finishedRun("run_done"), partial, named, bothDrafting(), waitingRun()]) {
+    const short = outlineRun(run);
+    assert.deepEqual([runStatus(short), taskTitle(short), projectName(short)], [runStatus(run), taskTitle(run), projectName(run)]);
+    assert.equal(Boolean(short.outline), Boolean(run.completedAt));
+    assert.equal(short === run, !run.completedAt);
+  }
+});
+
+check("a finished review is named by its answer, and an open one by its brief", () => {
+  const run = finishedRun("run", { goal: "I have a question. You know me a bit." });
+  assert.equal(taskTitle(run), "A practical starting plan");
+  assert.equal(taskTitle({ ...run, completedAt: null }), "I have a question. You know me a bit.");
+  const cancelled = { ...waitingRun(), completedAt: new Date().toISOString() };
+  assert.equal(taskTitle(cancelled), cancelled.goal!.goal.split("\n")[0]);
+});
+
+check("a review that was read in full is not replaced by its place in the list", () => {
+  const full = finishedRun("run_a");
+  const short = outlineRun(full);
+  assert.equal(mergeRun([full], short)[0], full);
+  assert.equal(mergeRun([short], full)[0], full);
+  assert.deepEqual(mergeHistory([full], [short]), [full]);
+  assert.equal(mergeHistory([full], [short])[0], full);
+  // One that changed since is read again, and one the list has not caught up with stays.
+  const newer = { ...short, seq: full.seq + 1 };
+  assert.equal(mergeHistory([full], [newer])[0], newer);
+  assert.equal(mergeRun([full], newer)[0], newer);
+  assert.equal(mergeHistory([{ ...full, seq: full.seq + 1 }], [short])[0]!.seq, full.seq + 1);
+  const fresh = bothDrafting("run_new");
+  assert.deepEqual(mergeHistory([fresh, full], [short]).map((run) => run.runId), ["run_new", "run_a"]);
+  // An open review can change without a new event, such as when it waits its turn.
+  const queued = { ...fresh, queued: true };
+  assert.equal(mergeHistory([fresh], [queued])[0], queued);
 });
 
 for (const [name, run] of checks) {

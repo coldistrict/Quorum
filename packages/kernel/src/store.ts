@@ -321,6 +321,12 @@ export class EventStore {
     return row ? JSON.parse(row.projection_json) : replay(runId, []);
   }
 
+  /** The last event a review's projection includes, without reading the review. */
+  projectionSeq(runId: string): number {
+    const row = this.db.prepare("SELECT seq FROM projections WHERE run_id=?").get(runId) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
   // Dispatchers must distinguish a committed insert from an idempotent read.
   appendFresh<T>(command: AppendCommand<T> & {expectedSeq:number}): StoredEvent<T> {
     return this.insert(command, true);

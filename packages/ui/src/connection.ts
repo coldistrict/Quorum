@@ -5,7 +5,7 @@ import { bootstrap, waitForStream, withSessionLock } from "./session.ts";
 /** The window needs a new session before this can be read. */
 class SessionEnded extends Error {}
 
-/** Reads from the service while the caller holds the session lock. */
+/** Reads from the service while the caller holds the session lock. Others use `Connection.get`. */
 export async function read<T>(path: string, failure: string): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin" });
   if (await sessionEnded(response)) throw new SessionEnded(failure);
@@ -25,6 +25,7 @@ export interface Connection {
   /** A session exists, so actions can be sent. */
   ready: boolean;
   connected: boolean;
+  get: <T>(path: string, failure: string) => Promise<T>;
   post: (path: string, payload?: unknown, init?: Pick<RequestInit, "keepalive">) => Promise<Response>;
   reconnect: () => void;
 }
@@ -41,7 +42,8 @@ export function useConnection(options: Options): Connection {
     service.current!.start();
     return service.current!.stop;
   }, []);
-  return { ready, connected, post: service.current.post, reconnect: service.current.open };
+  const { get, post, open } = service.current;
+  return { ready, connected, get, post, reconnect: open };
 }
 
 function connect(
@@ -149,6 +151,18 @@ function connect(
     stream?.close();
   }
 
+  /** Reading twice does no harm, so this one asks again after a renewal. */
+  async function get<T>(path: string, failure: string): Promise<T> {
+    const once = () => withSessionLock(() => read<T>(path, failure), "shared");
+    try {
+      return await once();
+    } catch (error) {
+      if (!(error instanceof SessionEnded)) throw error;
+      await renew();
+      return once();
+    }
+  }
+
   // A second tab can rotate the shared HttpOnly cookie. Only retry when the
   // service explicitly rejected CSRF before dispatch. A lost reply may mean
   // an action already ran, so never replay it after a network failure.
@@ -176,5 +190,5 @@ function connect(
     return send();
   }
 
-  return { start, stop, open, post };
+  return { start, stop, open, get, post };
 }

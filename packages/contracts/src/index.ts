@@ -449,6 +449,8 @@ export interface RunProjection {
   queued?: boolean;
   /** Sent while a review paused for memory will continue by itself. Never stored. */
   waitingForMemory?: boolean;
+  /** Set on a finished review sent without its text. See `outlineRun`. */
+  outline?: true;
   council?: import("./council.ts").CouncilProjection;
   planning?: PlanningProjection;
   runId: string;
@@ -689,3 +691,4 @@ export function assessConditions(
 }
 
 export * from "./council.ts";
+export * from "./outline.ts";
