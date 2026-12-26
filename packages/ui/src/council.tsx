@@ -2,6 +2,7 @@ import { appName } from "./desktop.ts";
 import { useEffect, useState } from "preact/hooks";
 import {
   effectivePlanning,
+  openPoints,
   type CouncilPreview,
   type CouncilSelection,
   type CriticReadiness,
@@ -160,6 +161,28 @@ function GeminiHistory({ run }: { run: RunProjection }) {
           </details>
         );
       })}
+    </section>
+  );
+}
+
+/** The first thing to read when Gemini did not agree with everything. */
+function StillOpen({ council }: { council: NonNullable<RunProjection["council"]> }) {
+  const points = openPoints(council);
+  if (!points.length) return null;
+  return (
+    <section class="council-open" aria-label="Still open">
+      <h4>Still open after Gemini’s final check</h4>
+      <ul>
+        {points.map((point) => (
+          <li key={point.id}>
+            <strong>
+              {[point.id, point.severity && word(point.severity), point.verdict === "new" ? "New" : word(point.verdict)].filter(Boolean).join(" · ")}
+            </strong>{" "}
+            {point.reason}
+          </li>
+        ))}
+      </ul>
+      <small>There is no further round, so these are yours to judge. The full findings are below.</small>
     </section>
   );
 }
@@ -368,8 +391,8 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
           {c && (
             <>
               <p role="status" class="council-state">
-                <strong>{run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</strong> · Last agreed version {doc!.number} · Both approved ·{" "}
-                {run.goal!.completionEvidence.length ? "Requirements met" : "No requirements"}
+                <strong>{run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</strong> · Last version agreed by Codex and Claude: {doc!.number}
+                {run.goal!.completionEvidence.length ? " · Requirements met" : ""}
               </p>
               {c.automatic && (
                 <small>Automatic review · Gemini Neon · {effortLabel(run.goal!.autoCouncil!.effort)}</small>
@@ -380,10 +403,11 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
               {c.outcome && (
                 <p class={c.outcome.confirmed ? "" : "council-warning"}>
                   {c.outcome.confirmed
-                    ? "Both reviewers confirmed the public response."
+                    ? "Codex and Claude both confirmed this version."
                     : "Unconfirmed response. The original answer stands. Only unanimous rejections are retained."}
                 </p>
               )}
+              <StillOpen council={c} />
               {candidate && (
                 <details>
                   <summary>

@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
+  councilStatus,
   effectivePlanning,
+  openPoints,
+  outlineRun,
   type CouncilPreview,
   type CouncilSelection,
   type CriticPort
@@ -161,6 +164,12 @@ it("preserves a single manual exchange across restart, rejects bad pastes and le
   expect(() => criticReply(criticText(final, { verdicts: [] }), final, ["F1"])).toThrow();
   expect(f.current().council!.final!.concerns[0]?.id).toBe("N1");
   expect(f.current().council!.final!.verdicts[0]?.verdict).toBe("disputed");
+  expect(openPoints(f.current().council!).map((p) => [p.id, p.verdict, p.reason])).toEqual([
+    ["F1", "disputed", "Check the restart timing."],
+    ["N1", "new", "The revision introduces a new race"]
+  ]);
+  expect(councilStatus(f.current().council!)).toContain("Gemini left 2 open");
+  expect(councilStatus(outlineRun(f.current()).council!)).toBe(councilStatus(f.current().council!));
   expect(f.calls).toHaveLength(5);
   await f.restart();
   const plan = effectivePlanning(f.current())!;

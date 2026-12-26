@@ -401,6 +401,10 @@ html:has(.hero .composer) { scroll-padding-bottom: 6.5rem; }
 .council legend, .council summary { font-weight:620; }
 .council summary { cursor:pointer; padding:.55rem 0; }
 .council summary .disclosure-chevron { display:inline-flex; vertical-align:-.12em; margin-right:.35rem; }
+.council-open { border-left:3px solid var(--warn); margin:1rem 0; padding:.1rem 0 .1rem .9rem; }
+.council-open h4 { margin:0; color:var(--warn); }
+.council-open ul { margin:.4rem 0; padding:0; list-style:none; }
+.council-open li { margin:.55rem 0; }
 .council-actions { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; }
 .council-compare { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); }
 .council .btn { white-space:normal; margin:.3rem .4rem .3rem 0; }

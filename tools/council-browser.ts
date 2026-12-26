@@ -121,7 +121,15 @@ try {
   await expect(page.getByLabel("Gemini JSON reply")).toHaveCount(0);
   await expect(page.getByText(/New in the final check/)).toBeVisible();
   await expect(page.getByText(/Gemini · Disputed/)).toBeVisible();
-  await expect(page.getByRole("status").filter({ hasText: "Last agreed version 2" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Last version agreed by Codex and Claude: 2" })).toBeVisible();
+  // What stays open comes before the long record of how it was reached.
+  const open = page.getByRole("region", { name: "Still open" });
+  await expect(open.getByRole("listitem")).toHaveText([
+    "F1 · Material · Disputed Check the restart timing.",
+    "N1 · Material · New The revision introduces a new race"
+  ]);
+  const above = async (text: string) => (await open.boundingBox())!.y < (await page.getByText(text).first().boundingBox())!.y;
+  assert.ok(await above("Compare versions"));
   await fit(320);
   await fit(1440);
   await page.getByText("Compare versions").click();
@@ -174,7 +182,7 @@ try {
   await fit(320);
   await fit(1440);
   await btn("Start collaboration").click();
-  await expect(page.getByRole("status").filter({ hasText: "Last agreed version 2" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Last version agreed by Codex and Claude: 2" })).toBeVisible();
   await expect(page.getByText(/Gemini · Disputed/)).toBeVisible();
   const child = app.store.projection(new URL(page.url()).searchParams.get("run")!);
   assert.equal(child.council?.automatic, true);
@@ -262,7 +270,7 @@ try {
     await expect(recovery.getByText(/final disclosure separately/)).toHaveCount(0);
     assert.deepEqual([recoveryCalls.length, recoverySends.length, connectionTests], [1, 1, 1]);
     await resume.click();
-    await expect(recovery.getByText(/Last agreed version 2/)).toBeVisible();
+    await expect(recovery.getByText(/Last version agreed by Codex and Claude: 2/)).toBeVisible();
     await expect(recovery.getByText(/Gemini · Disputed/)).toBeVisible();
     assert.deepEqual(
       recoverySends.map((p) => p.phase),

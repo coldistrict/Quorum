@@ -1,7 +1,7 @@
 import { CodeXml, Asterisk } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useClock } from "./clock.ts";
-import { councilStatus, COMPOSER_CLAUDE_MODEL, type CouncilProjection, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { councilStatus, openPoints, COMPOSER_CLAUDE_MODEL, type CouncilProjection, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
 
 /** Shared presentational primitives. Nothing here talks to the network. */
 
@@ -84,7 +84,7 @@ export function runStatus(run: RunProjection): { label: string; tone: Tone } {
   if (run.waitingForMemory && !run.completedAt) return { label: "Waiting for memory", tone: "warn" };
   if (run.queued && !run.completedAt && !run.actions.length) return { label: "Waiting its turn", tone: "muted" };
   if (run.council) return {label:councilTitle(run.council),tone:run.state === "waiting_user" ? "attention" :
-    !run.completedAt ? "working" : run.council.reason || run.council.final?.concerns.length || run.council.final?.verdicts.some(v=>v.verdict!=="addressed") ? "warn":"ok"};
+    !run.completedAt ? "working" : run.council.reason || openPoints(run.council).length ? "warn":"ok"};
   if (run.actions.length) return { label: "Needs your input", tone: "attention" };
   if (run.completedAt || TERMINAL.has(run.state)) {
     if (run.state === "cancelled") return { label: "Cancelled", tone: "muted" };

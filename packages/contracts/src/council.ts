@@ -124,11 +124,22 @@ export function effectivePlanning(run: RunProjection): PlanningProjection | unde
   };
 }
 
+/** What Gemini's final check left open: findings it still disputes, then new ones. */
+export function openPoints(c: CouncilProjection) {
+  const severity = (id: string) => c.findings?.find((f) => f.id === id)?.severity;
+  return [
+    ...(c.final?.verdicts ?? [])
+      .filter((v) => v.verdict !== "addressed")
+      .map((v) => ({ id: v.id, severity: severity(v.id), verdict: v.verdict as string, reason: v.reason })),
+    ...(c.final?.concerns ?? []).map((f) => ({ id: f.id, severity: f.severity, verdict: "new", reason: f.issue }))
+  ];
+}
+
 export function councilStatus(c: CouncilProjection) {
   if (c.reason) return c.reason;
   if (c.paused) return "Resume saved work";
   if (c.final) {
-    const open = c.final.concerns.length + c.final.verdicts.filter((v) => v.verdict !== "addressed").length;
+    const open = openPoints(c).length;
     const unresolved = c.outcome?.rows.filter((r) => r.decision === "unresolved").length;
     return [
       !c.outcome?.confirmed ? "Unconfirmed primary response" : unresolved ? unresolved + " unresolved" : "",
