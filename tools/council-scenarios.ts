@@ -1,4 +1,5 @@
 // Real Duet UI, service, event store and project history. No provider prompts or account access.
+import "./normal-memory.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

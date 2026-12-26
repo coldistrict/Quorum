@@ -4,11 +4,11 @@
  * simulated providers.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Another build can be named, to see a check fail on it. */
@@ -70,6 +70,13 @@ export interface Driven {
 
 export function launch(box: Sandbox, env: Record<string, string | undefined> = {}, app = testApp, wrapper: string[] = []): Driven {
   const command = [...wrapper, join(app, "Contents/MacOS/Quorum")];
+  // Copied, because some checks run without access to the checkout. A check's own
+  // module comes second, so it can still report a shortage.
+  const memory = join(box.root, "normal-memory.mjs");
+  const preload = join(box.root, "preload.mjs");
+  copyFileSync(join(productRoot, "tools/normal-memory.mjs"), memory);
+  writeFileSync(preload, [memory, env.QUORUM_SERVICE_PRELOAD].flatMap((path) =>
+    path ? `import ${JSON.stringify(pathToFileURL(path).href)};\n` : []).join(""));
   const child = spawn(command[0]!, command.slice(1), {
     env: {
       HOME: box.home,
@@ -78,7 +85,8 @@ export function launch(box: Sandbox, env: Record<string, string | undefined> = {
       QUORUM_SUPPORT_DIR: box.support,
       QUORUM_STATE_DIR: box.state,
       QUORUM_SIMULATE: "1",
-      ...env
+      ...env,
+      QUORUM_SERVICE_PRELOAD: preload
     },
     stdio: ["pipe", "pipe", "pipe"]
   });

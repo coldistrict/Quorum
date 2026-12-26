@@ -1138,24 +1138,7 @@ function processorTime(pids: Record<string, number>): Record<string, number> {
 
 check("M6 an open window with nothing running costs almost nothing", async () => {
   const box = sandbox();
-  // Quorum holds a review while the Mac is short of memory, and a held one is not
-  // idle. Memory is still read, at its real cost, but always found to be normal.
-  const preload = join(box.root, "normal-memory.mjs");
-  writeFileSync(preload, `
-    import child from "node:child_process";
-    import { syncBuiltinESMExports } from "node:module";
-    import { promisify } from "node:util";
-    const real = child.execFile, run = promisify(real);
-    child.execFile = (...input) => real(...input);
-    child.execFile[promisify.custom] = async (program, ...rest) => {
-      const result = await run(program, ...rest);
-      if (program === "/usr/bin/memory_pressure") return { ...result, stdout: "System-wide memory free percentage: 50%" };
-      if (program === "/usr/sbin/sysctl") return { ...result, stdout: "1" };
-      return result;
-    };
-    syncBuiltinESMExports();
-  `);
-  const app = launch(box, { QUORUM_SERVICE_PRELOAD: preload, QUORUM_SIMULATE_DELAY_MS: "50" });
+  const app = launch(box, { QUORUM_SIMULATE_DELAY_MS: "50" });
   const showing = (goal: string, state: string) => app.waitFor(
     `const run = (await (await fetch('/api/runs')).json()).find(r => r.goal.goal === ${JSON.stringify(goal)});
      return Boolean(run && ${state}) && document.querySelector('.run-header')?.innerText.includes(${JSON.stringify(goal.slice(0, 12))})`, goal);
