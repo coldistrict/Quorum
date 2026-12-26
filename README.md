@@ -126,6 +126,8 @@ Open **Gemini history** in the sidebar to see Antigravity reviews grouped by the
 
 ## Project history
 
+The sidebar names a finished review by the title of its answer, and an open one by its brief. The full brief is in the tooltip, and search looks in both. A finished review is read from disk when you open it, so a long history does not slow the app down.
+
 Each new automatic project has its own folder under `<state>/projects`. Automatic reuse matches the complete trimmed brief in the most recently created matching folderless task. A shared title or similar wording is insufficient. Matching alone shares no previous answers or source files. Changing the draft's folder clears selected files. Opting to include an earlier answer carries its exact revision, requirements, reviewer feedback and unresolved issues as unverified context. The new task checks the required conditions you enter for it.
 
 Tasks are grouped by canonical folder. Codex project lookup checks every results page for that exact folder and creates a project when none exists. It rejects ambiguous matches and checks the returned project ID before starting a turn. Both providers use task-specific titles and the same working directory. Independent drafts and reviews keep separate provider sessions so they do not inherit each other’s context.
