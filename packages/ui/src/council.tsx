@@ -1,9 +1,14 @@
 import { appName } from "./desktop.ts";
 import { useEffect, useState } from "preact/hooks";
 import {
+  COUNCIL_ROUNDS,
+  councilBudget,
   effectivePlanning,
   openPoints,
+  type CouncilAttempt,
   type CouncilPreview,
+  type CouncilProjection,
+  type CouncilRound,
   type CouncilSelection,
   type CriticReadiness,
   type RunProjection
@@ -23,6 +28,12 @@ const spent = (ms: number) => ms > 0 && ms < 60_000 ? "<1" : String(Math.ceil(ms
 const WORD: Record<string, string> = { ok: "Completed", active: "Working", accept: "Accepted", reject: "Rejected" };
 const word = (value: string) => WORD[value] ?? humanize(value).replace(/^./, (letter) => letter.toUpperCase());
 
+/** Every round so far, oldest first. The current one is still in the review itself. */
+const roundsOf = (c: CouncilProjection): CouncilRound[] =>
+  [...(c.earlier ?? []), { ...c, ...(c.packets.final ? { packet: c.packets.final } : {}) }];
+const roundOf = (c: CouncilProjection, attempt: CouncilAttempt) =>
+  roundsOf(c).findLastIndex((round) => (round.from ?? 0) <= c.attempts.indexOf(attempt));
+
 export function CouncilActivity({ run }: { run: RunProjection }) {
   const c = run.council!;
   // A finished call is added when it ends, so count the one that is running.
@@ -34,13 +45,16 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
         <h3>Council activity</h3>
         <p role="status">{run.completedAt ? "" : run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
         <small title="Checking the connection counts toward each call’s limit of six minutes. Time waiting for you does not count.">
-          {c.attempts.length} of 9 calls · {used} of 60 min used
+          {c.attempts.length} of {councilBudget(c.rounds).combined} calls · {used} of 60 min used
         </small>
         <ol class="council-log">
-          {c.attempts.map((a) => (
+          {c.attempts.map((a, index) => (
             <li key={a.id}>
+              {c.earlier && a.stage === "respond:codex" && c.attempts[index - 1]?.stage !== a.stage && (
+                <h4>Round {roundOf(c, a) + 1}</h4>
+              )}
               <strong>{a.role === "gemini" ? "Gemini" : PROVIDER_NAME[a.role]}</strong> ·{" "}
-              {STAGE_NAME[a.stage.split(":")[0]!] ?? a.stage}
+              {c.earlier && a.stage === "final" ? "Check" : STAGE_NAME[a.stage.split(":")[0]!] ?? a.stage}
               <p>
                 {word(a.status)}
                 {a.durationMs != null ? " · " + seconds(a.durationMs)
@@ -98,9 +112,11 @@ function GeminiHistory({ run }: { run: RunProjection }) {
       <small>Saved in this {appName} project. Each review runs in a fresh Gemini session.</small>
       {sessions.map((attempt) => {
         const phase = attempt.stage === "critique" ? "critique" : "final";
-        const packet = c.packets[phase]!;
-        const findings = phase === "critique" ? c.findings : c.final?.concerns;
-        const verdicts = phase === "final" ? c.final?.verdicts : undefined;
+        const round = roundOf(c, attempt);
+        const { final, packet: checked } = roundsOf(c)[round]!;
+        const packet = phase === "critique" ? c.packets.critique! : checked!;
+        const findings = phase === "critique" ? roundsOf(c)[0]!.findings : final?.concerns;
+        const verdicts = phase === "final" ? final?.verdicts : undefined;
         const time = new Date(attempt.started);
         return (
           <details key={attempt.id}>
@@ -108,7 +124,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
               <span class="disclosure-chevron" aria-hidden="true">
                 {Icon.chevron({ size: 14 })}
               </span>{" "}
-              {phase === "critique" ? "Critique" : "Final check"} · {effortLabel(packet.effort)} ·{" "}
+              {phase === "critique" ? "Critique" : c.earlier ? `Check after round ${round + 1}` : "Final check"} · {effortLabel(packet.effort)} ·{" "}
               <time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
             </summary>
             <div>
@@ -166,12 +182,12 @@ function GeminiHistory({ run }: { run: RunProjection }) {
 }
 
 /** The first thing to read when Gemini did not agree with everything. */
-function StillOpen({ council }: { council: NonNullable<RunProjection["council"]> }) {
+function StillOpen({ council, completed }: { council: CouncilProjection; completed: boolean }) {
   const points = openPoints(council);
   if (!points.length) return null;
   return (
     <section class="council-open" aria-label="Still open">
-      <h4>Still open after Gemini’s final check</h4>
+      <h4>{completed ? "Still open after Gemini’s final check" : "Being worked on in this round"}</h4>
       <ul>
         {points.map((point) => (
           <li key={point.id}>
@@ -182,13 +198,38 @@ function StillOpen({ council }: { council: NonNullable<RunProjection["council"]>
           </li>
         ))}
       </ul>
-      <small>There is no further round, so these are yours to judge. The full findings are below.</small>
+      {completed && <small>
+        {council.earlier ? `Codex and Claude could not settle these with Gemini in ${council.earlier.length + 1} rounds` : "There is no further round"},
+        so they are yours to judge. The full findings are below.
+      </small>}
     </section>
   );
 }
 
-function Findings({ run }: { run: RunProjection }) {
-  const c = run.council!;
+function Findings({ council }: { council: CouncilProjection }) {
+  const rounds = roundsOf(council);
+  const last = rounds.pop()!;
+  return (
+    <>
+      <RoundFindings round={last} last />
+      {rounds.map((round, index) => {
+        const total = round.findings?.length ?? 0;
+        const settled = round.final?.verdicts.filter((v) => v.verdict === "addressed").length;
+        return (
+          <details key={index} class="council-round">
+            <summary>
+              <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
+              Round {index + 1} · {settled === undefined ? "Codex and Claude did not agree" : `${settled} of ${total} settled`}
+            </summary>
+            <RoundFindings round={round} />
+          </details>
+        );
+      }).reverse()}
+    </>
+  );
+}
+
+function RoundFindings({ round: c, last }: { round: CouncilRound; last?: boolean }) {
   return (
     <>
       {[...(c.findings ?? []), ...(c.final?.concerns ?? [])].map((f) => {
@@ -208,10 +249,13 @@ function Findings({ run }: { run: RunProjection }) {
                 <strong>{word(r.id)}</strong> · {r.quote ? "“" + r.quote + "”" : "Missing: " + r.omission}
               </p>
             ))}
+            {f.followUp && <p><strong>Still open because</strong> {f.followUp}</p>}
             {f.id.startsWith("N") ? (
-              <strong class="council-warning">New in the final check. It stays open: there is no further round.</strong>
+              <strong class="council-warning">
+                {last ? "New in the final check. It stays open: there is no further round." : "New in this check. The next round took it up."}
+              </strong>
             ) : (
-              f.severity === "material" && (
+              (f.severity === "material" || c.responses.codex?.rows.some((r) => r.id === f.id)) && (
                 <>
                   {(["codex", "claude"] as const).map((role) => {
                     const row = c.responses[role]?.rows.find((r) => r.id === f.id);
@@ -322,7 +366,8 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
         Automatic Gemini review requested. No linked review recorded yet.
       </p>
     );
-  const candidate = c?.proposal?.candidate;
+  // Compare with the last agreed correction, unless this round has one that still needs both approvals.
+  const candidate = c?.proposal?.candidate ?? (doc && doc.revision !== c?.original.documents[0]!.revision ? doc : null);
   const update = (change: Partial<CouncilSelection>) => {
     setSelection({ ...selection, ...change });
     setPreview(null);
@@ -404,15 +449,15 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
                 <p class={c.outcome.confirmed ? "" : "council-warning"}>
                   {c.outcome.confirmed
                     ? "Codex and Claude both confirmed this version."
-                    : "Unconfirmed response. The original answer stands. Only unanimous rejections are retained."}
+                    : `Unconfirmed response. The ${c.rounds ? "last agreed" : "original"} answer stands. Only unanimous rejections are retained.`}
                 </p>
               )}
-              <StillOpen council={c} />
+              <StillOpen council={c} completed={!!run.completedAt} />
               {candidate && (
                 <details>
                   <summary>
                     <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
-                    {c.outcome?.confirmed ? "Compare versions" : "Provisional candidate · not approved"}
+                    {candidate.revision === doc!.revision ? "Compare versions" : "Provisional candidate · not approved"}
                   </summary>
                   <div class="council-compare">
                     {[c.original.documents[0]!, candidate].map((d) => (
@@ -438,7 +483,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
                   )
               )}
               <GeminiHistory run={run} />
-              <Findings run={run} />
+              <Findings council={c} />
             </>
           )}
           {choosing && (
@@ -448,7 +493,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
                 {projectName(run)} · Version {doc!.number} · Gemini Neon
               </p>
               <p>
-                Separate Council allowance of up to 9 automated calls and 60 minutes of provider work, at most 6
+                Separate Council allowance of up to {councilBudget().combined} automated calls and 60 minutes of provider work, at most 6
                 minutes per attempt. Primary work needs separate permission.
               </p>
               <div class="council-actions">

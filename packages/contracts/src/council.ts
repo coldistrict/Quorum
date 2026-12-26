@@ -26,20 +26,30 @@ export interface CouncilSelection {
   effort: "high" | "xhigh";
   evidence: string[];
 }
+/** How often Gemini, Codex and Claude may go around before the rest stays open. */
+export const COUNCIL_ROUNDS = 3;
 export interface AutoCouncil {
   version: 1;
   effort: CouncilSelection["effort"];
+  /** Missing on reviews from before rounds existed. Those have one, and replay as they ran. */
+  rounds?: number;
 }
 export function isAutoCouncil(value: unknown): value is AutoCouncil {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Partial<AutoCouncil>;
   return (
-    Object.keys(v).length === 2 &&
+    Object.keys(v).length === (Object.hasOwn(v, "rounds") ? 3 : 2) &&
+    (!Object.hasOwn(v, "rounds") ||
+      (Number.isInteger(v.rounds) && v.rounds! >= 1 && v.rounds! <= COUNCIL_ROUNDS)) &&
     Object.hasOwn(v, "version") &&
     Object.hasOwn(v, "effort") &&
     v.version === 1 &&
     (v.effort === "high" || v.effort === "xhigh")
   );
+}
+/** Calls for the critique, each round's five answers and final check, and one repair for each reviewer. */
+export function councilBudget(rounds = 1) {
+  return { gemini: 1 + rounds, codex: 1 + 3 * rounds, claude: 1 + 2 * rounds, combined: 3 + 6 * rounds };
 }
 export interface CouncilPreview extends CouncilSelection {
   /** Missing on the original packet format. Older disclosures replay byte-for-byte. */
@@ -60,6 +70,8 @@ export interface Finding {
   consequence: string;
   correction: string;
   references: Array<{ id: string; quote: string; omission: string }>;
+  /** Why Gemini still held it open after an earlier round. */
+  followUp?: string;
 }
 export interface CriticVerdict {
   id: string;
@@ -87,7 +99,18 @@ export interface CouncilAttempt {
   usage?: { input: number; cachedInput: number; output: number; reasoning: number };
   usageComplete?: boolean;
 }
+/** What one round came to, kept when the next one starts. */
+export type CouncilRound = Pick<CouncilProjection, "from" | "findings" | "responses" | "proposal" | "checks" | "outcome" | "final"> & {
+  /** The final check of this round, if it got that far. */
+  packet?: CouncilPreview;
+};
 export interface CouncilProjection {
+  /** The most rounds this review may take. Missing on older ones, which have one. */
+  rounds?: number;
+  /** Rounds before the current one, whose findings and answers are the fields below. */
+  earlier?: CouncilRound[];
+  /** Where the current round begins in `attempts`. */
+  from?: number;
   automatic?: true;
   checkingConnection?: true;
   original: PlanningProjection;
@@ -111,12 +134,13 @@ export interface CouncilProjection {
 export function effectivePlanning(run: RunProjection): PlanningProjection | undefined {
   const c = run.council;
   if (!c) return run.planning;
-  const doc = c.proposal?.candidate;
-  if (!doc || !c.outcome?.confirmed) return c.original;
+  const round = [...(c.earlier ?? []), c].findLast((r) => r.outcome?.confirmed && r.proposal?.candidate);
+  if (!round) return c.original;
+  const doc = round.proposal!.candidate!;
   return {
     ...c.original,
     documents: [doc],
-    reviews: [c.checks.codex!.review, c.checks.claude!.review],
+    reviews: [round.checks.codex!.review, round.checks.claude!.review],
     issues: doc.unresolved,
     evidenceStatus: doc.claims.some((x) => x.status === "unsupported")
       ? "unsupported_claims"
@@ -124,30 +148,49 @@ export function effectivePlanning(run: RunProjection): PlanningProjection | unde
   };
 }
 
-/** What Gemini's final check left open: findings it still disputes, then new ones. */
+/** What Codex and Claude answer. Minor findings were only noted before there were rounds. */
+export function askedFindings(c: CouncilProjection): Finding[] {
+  return (c.findings ?? []).filter((f) => c.rounds || f.severity === "material");
+}
+
+/** Calls of the current round. A repair repeats a stage, and so does the next round. */
+export function roundAttempts(c: CouncilProjection): CouncilAttempt[] {
+  return c.attempts.slice(c.from ?? 0);
+}
+
+/** What Gemini's latest final check left open: findings it still disputes, then new ones. */
 export function openPoints(c: CouncilProjection) {
-  const severity = (id: string) => c.findings?.find((f) => f.id === id)?.severity;
+  const round = [...(c.earlier ?? []), c].findLast((r) => r.final);
+  const severity = (id: string) => round?.findings?.find((f) => f.id === id)?.severity;
   return [
-    ...(c.final?.verdicts ?? [])
+    ...(round?.final?.verdicts ?? [])
       .filter((v) => v.verdict !== "addressed")
       .map((v) => ({ id: v.id, severity: severity(v.id), verdict: v.verdict as string, reason: v.reason })),
-    ...(c.final?.concerns ?? []).map((f) => ({ id: f.id, severity: f.severity, verdict: "new", reason: f.issue }))
+    ...(round?.final?.concerns ?? []).map((f) => ({ id: f.id, severity: f.severity, verdict: "new", reason: f.issue }))
   ];
 }
 
-export function councilStatus(c: CouncilProjection) {
+export function councilStatus(c: CouncilProjection): string {
   if (c.reason) return c.reason;
   if (c.paused) return "Resume saved work";
+  const round = (c.earlier?.length ?? 0) + 1;
   if (c.final) {
-    const open = openPoints(c).length;
+    const open = openPoints(c);
+    const after = round > 1 ? ` after ${round} rounds` : "";
     const unresolved = c.outcome?.rows.filter((r) => r.decision === "unresolved").length;
     return [
       !c.outcome?.confirmed ? "Unconfirmed primary response" : unresolved ? unresolved + " unresolved" : "",
-      open ? `Gemini left ${open} open` : "Gemini marked all addressed"
+      (!open.length
+        ? "Gemini marked all addressed"
+        : `Gemini left ${open.length} ${open.some((p) => p.severity === "material") ? "open" : "minor"}`) + after
     ]
       .filter(Boolean)
       .join(" · ");
   }
+  return (round > 1 && c.stage !== "finish" ? `Round ${round} of ${c.rounds} · ` : "") + stageStatus(c);
+}
+
+function stageStatus(c: CouncilProjection) {
   if (c.stage === "finish") return c.findings?.length ? "Minor comments only" : "No findings";
   if (c.stage === "authorize")
     return c.automatic ? "Starting independent reviews" : "Awaiting primary approval";
@@ -158,7 +201,7 @@ export function councilStatus(c: CouncilProjection) {
     if (!packet && c.automatic) return "Checking Gemini readiness for " + name;
     if (!packet) return "Preview " + name;
     if (packet.route === "manual") return "Import " + name;
-    return c.stage === "critique" ? "Gemini is reviewing the answer" : "Gemini is checking the final response";
+    return c.stage === "critique" ? "Gemini is reviewing the answer" : `Gemini is checking the ${c.rounds ? "" : "final "}response`;
   }
   if (c.stage === "reconcile") return "Codex is reconciling the findings";
   const reviewer = c.stage.endsWith("codex") ? "Codex" : "Claude";
@@ -168,23 +211,10 @@ export function councilStatus(c: CouncilProjection) {
   );
 }
 
-export function councilSummary(run: RunProjection): string {
-  const c = run.council!;
-  const manual = Object.values(c.packets).some((p) => p.route === "manual");
+function roundSummary(r: CouncilRound): string[] {
   return [
-    "Council · " + councilStatus(c),
-    "Source " + run.goal!.council!.runId + " · " + run.goal!.council!.revision,
-    c.attempts.length + " of 9 calls reserved · " + c.usedMs + " ms of provider work",
-    ...Object.values(c.packets).map(
-      (packet) => packet.phase + " · " + packet.route + " · requested " + packet.model
-    ),
-    c.automatic
-      ? "Automatic Council enabled at the start of Deep review"
-      : manual
-        ? "Manual exchange. Origin, isolation, billing and model unverified."
-        : "Automated critic",
     ...(["codex", "claude"] as const).flatMap((role) => {
-      const confirmation = c.checks[role];
+      const confirmation = r.checks[role];
       return confirmation
         ? [
             role +
@@ -195,29 +225,50 @@ export function councilSummary(run: RunProjection): string {
           ]
         : [];
     }),
-    c.outcome
-      ? c.outcome.confirmed
+    r.outcome
+      ? r.outcome.confirmed
         ? "Primary responses confirmed"
         : "Unconfirmed response · original answer retained"
       : "",
-    ...[...(c.findings ?? []), ...(c.final?.concerns ?? [])].map((f) => {
-      const row = c.outcome?.rows.find((r) => r.id === f.id);
-      const verdict = c.final?.verdicts.find((v) => v.id === f.id);
+    ...[...(r.findings ?? []), ...(r.final?.concerns ?? [])].map((f) => {
+      const row = r.outcome?.rows.find((item) => item.id === f.id);
+      const verdict = r.final?.verdicts.find((v) => v.id === f.id);
       return [
         f.id + " · " + f.severity + " · " + f.issue,
         f.consequence,
         f.correction,
         f.references.map((ref) => ref.id + " " + (ref.quote || ref.omission)).join(", "),
         ...(["codex", "claude"] as const).map((role) => {
-          const r = c.responses[role]?.rows.find((item) => item.id === f.id);
-          return r ? role + " · " + r.decision + " · " + r.reason : "";
+          const reply = r.responses[role]?.rows.find((item) => item.id === f.id);
+          return reply ? role + " · " + reply.decision + " · " + reply.reason : "";
         }),
         row ? row.decision + " · " + row.reason : f.severity === "material" ? "Open" : "",
-        verdict ? "Gemini · " + verdict.verdict + " · " + verdict.reason : c.final ? "New open critic note" : ""
+        verdict ? "Gemini · " + verdict.verdict + " · " + verdict.reason : r.final ? "New open critic note" : ""
       ]
         .filter(Boolean)
         .join("\n");
     })
+  ].filter(Boolean);
+}
+
+export function councilSummary(run: RunProjection): string {
+  const c = run.council!;
+  const manual = Object.values(c.packets).some((p) => p.route === "manual");
+  return [
+    "Council · " + councilStatus(c),
+    "Source " + run.goal!.council!.runId + " · " + run.goal!.council!.revision,
+    c.attempts.length + ` of ${councilBudget(c.rounds).combined} calls reserved · ` + c.usedMs + " ms of provider work",
+    ...[...Object.values(c.packets), ...(c.earlier ?? []).flatMap((r) => r.packet ?? [])].map(
+      (packet) => packet.phase + " · " + packet.route + " · requested " + packet.model
+    ),
+    c.automatic
+      ? "Automatic Council enabled at the start of Deep review"
+      : manual
+        ? "Manual exchange. Origin, isolation, billing and model unverified."
+        : "Automated critic",
+    ...(c.earlier ?? []).flatMap((r, index) => [`Round ${index + 1}`, ...roundSummary(r)]),
+    c.earlier ? "Round " + (c.earlier.length + 1) : "",
+    ...roundSummary(c)
   ]
     .filter(Boolean)
     .join("\n\n");

@@ -114,9 +114,9 @@ Provider agreement, required conditions and evidence are assessed separately. Tw
 
 ## Council
 
-Select **Deep review** and start the collaboration. **Automatic Gemini review** is on by default in this mode. Starting with it enabled authorizes a connection test if needed, a Gemini Neon critique after both reviewers approve, and reconsideration by Codex and your selected Claude model if the critique raises material issues. Gemini checks their agreed response once. The app opens the linked review while you’re watching and preserves the original answer.
+Select **Deep review** and start the collaboration. **Automatic Gemini review** is on by default in this mode. Starting with it enabled authorizes a connection test if needed, a Gemini Neon critique after both reviewers approve, and reconsideration by Codex and your selected Claude model if the critique raises material issues. Gemini then checks their agreed response. This repeats until nothing material is open or three rounds are over. If Gemini still disagrees, you get the version Codex and Claude approved last, with the open points listed first. The app opens the linked review while you’re watching and preserves the original answer.
 
-Google receives the brief, constraints, conditions, clarifications and approved text. The final check includes the findings and agreed response. The app omits attachments and private debate, but agreed text may quote them. The extra budget covers up to nine calls and 60 minutes of work, plus one separate connection test if needed. All stages require subscription allowance.
+Google receives the brief, constraints, conditions, clarifications and approved text. Each check includes the open findings and agreed response. The app omits attachments and private debate, but agreed text may quote them. The extra budget covers up to 21 calls and 60 minutes of work, plus one separate connection test if needed. All stages require subscription allowance.
 
 Turn the option off to finish with Codex and Claude alone. Previously completed Deep answers and Deep reviews with automatic review off still offer **Get a Gemini critique** with a preview before each send.
 

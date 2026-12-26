@@ -258,7 +258,7 @@ try {
   assert.equal(second.goal!.planningModels?.claude?.effort, 'high');
   assert.equal(second.goal!.usefulWorkBudget.combined, 11);
   assert.ok(second.planning!.revisionStop);
-  assert.deepEqual(second.goal?.autoCouncil, { version: 1, effort: 'high' });
+  assert.deepEqual(second.goal?.autoCouncil, { version: 1, effort: 'high', rounds: 3 });
   assert.equal(app.store.listRunIds().length, 2, 'Disagreement must not trigger Gemini');
   await expect(page.locator('.review-outcome')).toContainText(second.planning!.revisionStop);
   await expect(page.locator('.log-heading')).toContainText('9 of 11 combined');

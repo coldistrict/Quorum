@@ -2,6 +2,8 @@ import { appName } from "./desktop.ts";
 import { useState } from "preact/hooks";
 import { SlidersHorizontal } from "lucide-preact";
 import {
+  COUNCIL_ROUNDS,
+  councilBudget,
   getPlanningLimits,
   MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
@@ -84,12 +86,13 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
           )}
           <small id="automatic-summary">
             {automatic ? <>
-              After both reviewers agree, Gemini critiques the answer. Codex and Claude reconsider material findings
-              independently and send their agreed response back for one final check.
+              After both reviewers agree, Gemini critiques the answer. If it finds something material, Codex and Claude
+              respond and Gemini checks again, until all three agree or after {COUNCIL_ROUNDS} rounds. What Gemini still
+              disputes then stays open for you.
               <br />
               Starting shares the brief, constraints, conditions, clarifications and agreed text with Google.
               The text may quote files. {appName} leaves out attachments and the private debate.
-              {" "}Subscription only · up to 9 extra calls and 60 minutes of work, plus one connection test if needed.
+              {" "}Subscription only · up to {councilBudget(COUNCIL_ROUNDS).combined} extra calls and 60 minutes of work, usually far less, plus one connection test if needed.
             </> : "Codex and Claude will finish the review without sending anything to Gemini."}
           </small>
         </div>

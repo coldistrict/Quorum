@@ -19,12 +19,14 @@ import {
 } from "../packages/service/test/council-fixture.ts";
 import { fixturePort } from "../packages/service/test/planning-fixture.ts";
 
+const roundReply = (final: Trial["final"], round: number) => Array.isArray(final) ? final[round] : final;
 interface Trial {
   name: string;
   primary?: Scenario;
   mode?: "opt-out" | "disagree" | "cancel" | "connection" | "no allowance" | "failed check" | "drift";
   critique?: object;
-  final?: object;
+  /** Gemini's reply to its final check, or to the check after each round. */
+  final?: object | object[];
   xhigh?: boolean;
   fable?: boolean;
   revised?: boolean;
@@ -50,9 +52,16 @@ const cases: Trial[] = [
     revised: true,
     xhigh: true,
     fable: true,
-    expected: [2, 5]
+    expected: [4, 15]
   },
-  { name: "Both reviewers independently reaffirm", primary: { reject: true }, expected: [2, 2] },
+  {
+    name: "Gemini accepts the second correction",
+    revised: true,
+    final: [{ ...resolved, verdicts: [{ id: "F1", verdict: "disputed", reason: "Still not covered." }] }, resolved],
+    expected: [3, 10]
+  },
+  { name: "Both reviewers independently reaffirm", primary: { reject: true }, expected: [4, 6] },
+  { name: "Gemini concedes a rejected point", primary: { reject: true }, final: resolved, expected: [2, 2] },
   {
     name: "Mixed severities with one public decision",
     critique: { findings: [finding, { ...minor, id: "F2" }] },
@@ -63,18 +72,18 @@ const cases: Trial[] = [
     revised: true,
     expected: [2, 5]
   },
-  { name: "Agreed unresolved response keeps the original", primary: { unchanged: true }, expected: [2, 5] },
+  { name: "Agreed unresolved response keeps the original", primary: { unchanged: true }, expected: [4, 15] },
   {
     name: "Refusal prevents the final send",
     primary: { refuse: true },
     error: /did not agree/,
-    expected: [1, 5]
+    expected: [1, 15]
   },
   {
-    name: "One repair per reviewer reaches the nine-call ceiling",
+    name: "Three rounds and one repair per reviewer reach the 21-call ceiling",
     primary: { recover: true },
     revised: true,
-    expected: [2, 7]
+    expected: [4, 17]
   },
   {
     name: "Repeated invalid primary output stops work",
@@ -207,7 +216,7 @@ try {
             effort: packet.effort,
             reported: { model: packet.model, effort: packet.effort }
           },
-          output: criticText(packet, packet.phase === "critique" ? t.critique : t.final)
+          output: criticText(packet, packet.phase === "critique" ? t.critique : roundReply(t.final, sent.length - 2))
         };
       }
     };
@@ -284,12 +293,14 @@ try {
           c.usedMs,
           c.attempts.reduce((n, a) => n + a.durationMs!, 0)
         );
-        assert.equal(effectivePlanning(run)!.documents[0]!.body, t.revised ? changedBody : original.body);
-        if (t.expected[0] === 2) {
+        const rounds = [...(c.earlier ?? []), c];
+        const body = effectivePlanning(run)!.documents[0]!.body;
+        assert.equal(body, !t.revised ? original.body : rounds.length > 1 ? `${changedBody} Round ${rounds.length}.` : changedBody);
+        if (t.expected[0] >= 2) {
           assert.equal(c.outcome?.confirmed, true);
           assert.equal(sent[1]!.phase, "final");
           assert(sent[1]!.message.includes(t.revised ? changedBody : original.body));
-          if (!t.error) assert.deepEqual(c.final?.verdicts, JSON.parse(criticText(sent[1]!, t.final)).verdicts);
+          if (!t.error) assert.deepEqual(c.final?.verdicts, JSON.parse(criticText(sent.at(-1)!, roundReply(t.final, sent.length - 2))).verdicts);
         }
         if (calls.length >= 2 && !t.primary?.recover && calls[1]!.key === "respond:claude")
           assert.deepEqual(calls[0]!.prompt, calls[1]!.prompt);
@@ -314,9 +325,9 @@ try {
           const content = () => surface.eval<string>(`return ${session}.textContent`);
           await expect.poll(content).toContain(packet.model);
           await expect.poll(() => surface.eval(`return ${session}.querySelector('pre')?.textContent`)).toBe(packet.message);
-          const valid = c.attempts.find((a) => a.stage === packet.phase)?.status === "ok";
+          const valid = c.attempts.filter((a) => a.role === "gemini")[i]!.status === "ok";
           const reply = !valid ? "No validated reply"
-            : packet.phase === "final" ? c.final!.verdicts[0]!.reason : c.findings?.[0]?.issue ?? "No findings.";
+            : packet.phase === "final" ? rounds[i - 1]!.final!.verdicts[0]!.reason : rounds[0]!.findings?.[0]?.issue ?? "No findings.";
           await expect.poll(content).toContain(reply);
         }
         if (sent.length) geminiHistory.set(folder, [...(geminiHistory.get(folder) ?? []), brief]);

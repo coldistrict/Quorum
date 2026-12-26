@@ -1,13 +1,19 @@
 import {
   GEMINI_GATES,
   PROVIDER_ROLES,
+  askedFindings,
+  councilBudget,
+  effectivePlanning,
+  openPoints,
   reviewsForDocument,
+  roundAttempts,
   type CouncilAttempt,
   type CouncilPreview,
   type CouncilProjection,
   type CouncilStage,
   type Disposition,
   type DocumentRevision,
+  type Finding,
   type GoalPacket,
   type PlanningCallIdentity,
   type PlanningProjection,
@@ -77,6 +83,7 @@ export function councilOrigin(source: RunProjection, createdAt: string) {
       models[role] = { model: identity.model, effort: identity.effort as "high" | "medium" | "xhigh" };
     }
   }
+  const calls = councilBudget(parent.autoCouncil?.rounds);
   const base = {
     workflow: "council" as const,
     council: {
@@ -101,7 +108,7 @@ export function councilOrigin(source: RunProjection, createdAt: string) {
       permissionPreset: "read_only" as const
     },
     stopConditions: { maxDurationMinutes: 60 },
-    usefulWorkBudget: { perMaterialChallenge: 0, perProvider: 4, combined: 9 }
+    usefulWorkBudget: { perMaterialChallenge: 0, perProvider: calls.codex, combined: calls.combined }
   };
   const goal: GoalPacket = { ...base, runId, id: "goal_" + runId, createdAt, digest: digest(base) };
   const original: PlanningProjection = {
@@ -130,12 +137,58 @@ const reserve: Record<CouncilStage, number> = {
   final: 1
 };
 export function capacity(c: CouncilProjection, stage: CouncilStage) {
-  if (c.attempts.length + reserve[stage] > 9) return "Insufficient calls for the remaining stages";
+  const calls = councilBudget(c.rounds);
+  if (c.attempts.length + reserve[stage] > calls.combined) return "Insufficient calls for the remaining stages";
   if (c.usedMs >= COUNCIL_MS) return "Council time allowance exhausted";
   const role = councilRole(stage);
-  if (c.attempts.filter((a) => a.role === role).length >= { gemini: 2, codex: 4, claude: 3 }[role])
+  if (c.attempts.filter((a) => a.role === role).length >= calls[role])
     return "Provider call limit reached";
   return "";
+}
+
+/**
+ * Goes around once more with what is still open, if anything material is and the
+ * review has a round, calls and time left for it. Everything here follows from
+ * saved events alone, so a replay takes the same turns.
+ */
+function nextRound(c: CouncilProjection, open: Finding[]) {
+  const done = (c.earlier?.length ?? 0) + 1;
+  if (done >= (c.rounds ?? 1) || !open.some((f) => f.severity === "material") || capacity(c, "respond:codex"))
+    return false;
+  const { findings, responses, proposal, checks, outcome, final, packets } = c;
+  c.earlier = [
+    ...(c.earlier ?? []),
+    {
+      from: c.from ?? 0,
+      responses,
+      checks,
+      ...(findings ? { findings } : {}),
+      ...(outcome ? { outcome } : {}),
+      ...(proposal ? { proposal } : {}),
+      ...(final ? { final } : {}),
+      ...(packets.final ? { packet: packets.final } : {})
+    }
+  ];
+  c.from = c.attempts.length;
+  c.packets = { critique: packets.critique! };
+  c.findings = open;
+  c.responses = {};
+  c.checks = {};
+  delete c.proposal;
+  delete c.outcome;
+  delete c.final;
+  c.stage = "respond:codex";
+  return true;
+}
+/** What Gemini still disputes, with its reason, and its new concerns under numbers of their own. */
+function stillOpen(c: CouncilProjection): Finding[] {
+  const known = [...(c.earlier ?? []), c].flatMap((r) => r.findings ?? []);
+  let last = Math.max(0, ...known.map((f) => Number(f.id.slice(1))));
+  return openPoints(c).map(({ id, verdict, reason }) =>
+    verdict === "new"
+      ? { ...c.final!.concerns.find((f) => f.id === id)!, id: "F" + ++last }
+      : { ...c.findings!.find((f) => f.id === id)!, followUp: reason }
+  );
 }
 
 function checkRows(rows: Disposition[], ids: string[]) {
@@ -181,8 +234,9 @@ function validateContent(doc: any, required: string[]) {
 function primaryResult(run: RunProjection, a: CouncilAttempt, output: any, ts: string) {
   const c = run.council!;
   const role = a.role as ProviderRole;
-  const ids = c.findings!.filter((f) => f.severity === "material").map((f) => f.id);
-  const original = c.original.documents[0]!;
+  const ids = askedFindings(c).map((f) => f.id);
+  // The answer both last agreed on, which an earlier round may have changed.
+  const original = effectivePlanning(run)!.documents[0]!;
   const required = run.goal!.completionEvidence;
   const evidence = c.original.context.map((e) => e.id);
   check(Buffer.byteLength(canonicalJson(output)) <= 384 * 1024, "Primary reply exceeds document limits");
@@ -268,8 +322,11 @@ function primaryResult(run: RunProjection, a: CouncilAttempt, output: any, ts: s
       ? { confirmed: true, rows: c.proposal!.rows }
       : { confirmed: false, rows: paired(c) };
   if (c.automatic && !c.outcome.confirmed) {
+    if (nextRound(c, c.findings!)) return;
     c.stage = "finish";
-    c.reason = "The reviewers did not agree. The original answer stands and Gemini received no final response.";
+    c.reason = c.rounds
+      ? "The reviewers did not agree. The last agreed answer stands."
+      : "The reviewers did not agree. The original answer stands and Gemini received no final response.";
   } else c.stage = "final";
 }
 
@@ -282,7 +339,7 @@ function receive(run: RunProjection, raw: string) {
     c.stage = reply.findings.some((f) => f.severity === "material") ? "authorize" : "finish";
   } else {
     c.final = { verdicts: reply.verdicts, concerns: reply.concerns };
-    c.stage = "finish";
+    if (!nextRound(c, stillOpen(c))) c.stage = "finish";
   }
 }
 function approve(run: RunProjection, packet: CouncilPreview) {
@@ -291,7 +348,7 @@ function approve(run: RunProjection, packet: CouncilPreview) {
     (c.stage === "critique" || c.stage === "final") &&
       packet.phase === c.stage &&
       !c.packets[c.stage] &&
-      !c.attempts.some((a) => a.stage === c.stage),
+      !roundAttempts(c).some((a) => a.stage === c.stage),
     "This exchange is already reserved"
   );
   if (c.automatic) {
@@ -412,6 +469,7 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
     run.goal = p.goal;
     run.council = {
       ...(automatic ? { automatic: true as const } : {}),
+      ...(p.goal.autoCouncil?.rounds ? { rounds: p.goal.autoCouncil.rounds } : {}),
       original: p.original,
       packets: {},
       responses: {},
@@ -446,7 +504,7 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
             c.stage === p.stage &&
             (c.stage === "critique" || c.stage === "final") &&
             !c.packets[c.stage] &&
-            !c.attempts.some((x) => x.stage === c.stage)
+            !roundAttempts(c).some((x) => x.stage === c.stage)
         );
         c.checkingConnection = true;
         break;
@@ -456,7 +514,7 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
         check(c.stage === p.stage && !c.paused && !["recover", "finish"].includes(c.stage));
         check(c.stage !== "authorize" || c.automatic);
         if (c.stage === "critique" || c.stage === "final") {
-          check(!c.attempts.some((x) => x.stage === c.stage));
+          check(!roundAttempts(c).some((x) => x.stage === c.stage));
           check(c.automatic || c.packets[c.stage]?.route === "automatic");
           // No claim exists. Rebuild and validate the unsent packet on resume.
           delete c.packets[c.stage];
@@ -509,7 +567,7 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
         const reason = capacity(c, c.stage);
         check(!reason, reason);
         if (c.stage === "critique" || c.stage === "final")
-          check(c.packets[c.stage]?.route === "automatic" && !c.attempts.some((x) => x.stage === c.stage));
+          check(c.packets[c.stage]?.route === "automatic" && !roundAttempts(c).some((x) => x.stage === c.stage));
         else check(c.primaryAuthorized);
         c.attempts.push(p);
         break;

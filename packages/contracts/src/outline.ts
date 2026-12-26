@@ -13,8 +13,12 @@ const counted = (findings: Finding[]): Finding[] =>
   findings.map(({ id, severity }) => ({ id, severity, issue: "", consequence: "", correction: "", references: [] }));
 const withoutReasons = <T extends { reason: string }>(rows: T[]): T[] => rows.map((row) => ({ ...row, reason: "" }));
 
+const finalOutline = (final: NonNullable<CouncilProjection["final"]>) => ({
+  verdicts: withoutReasons(final.verdicts), concerns: counted(final.concerns),
+});
+
 function councilOutline(c: CouncilProjection): CouncilProjection {
-  const { proposal: _proposal, ...rest } = c;
+  const { proposal: _proposal, earlier, ...rest } = c;
   return {
     ...rest,
     original: planningOutline(c.original),
@@ -23,8 +27,16 @@ function councilOutline(c: CouncilProjection): CouncilProjection {
     responses: {},
     checks: {},
     ...(c.findings ? { findings: counted(c.findings) } : {}),
-    ...(c.final ? { final: { verdicts: withoutReasons(c.final.verdicts), concerns: counted(c.final.concerns) } } : {}),
+    ...(c.final ? { final: finalOutline(c.final) } : {}),
     ...(c.outcome ? { outcome: { ...c.outcome, rows: withoutReasons(c.outcome.rows) } } : {}),
+    // How many there were, and what Gemini left open if it was not asked again.
+    ...(earlier ? { earlier: earlier.map((r) => ({
+      from: r.from!,
+      responses: {},
+      checks: {},
+      ...(r.findings ? { findings: counted(r.findings) } : {}),
+      ...(r.final ? { final: finalOutline(r.final) } : {}),
+    })) } : {}),
   };
 }
 

@@ -84,7 +84,7 @@ export function runStatus(run: RunProjection): { label: string; tone: Tone } {
   if (run.waitingForMemory && !run.completedAt) return { label: "Waiting for memory", tone: "warn" };
   if (run.queued && !run.completedAt && !run.actions.length) return { label: "Waiting its turn", tone: "muted" };
   if (run.council) return {label:councilTitle(run.council),tone:run.state === "waiting_user" ? "attention" :
-    !run.completedAt ? "working" : run.council.reason || openPoints(run.council).length ? "warn":"ok"};
+    !run.completedAt ? "working" : run.council.reason || openPoints(run.council).some((p) => p.severity !== "minor") ? "warn":"ok"};
   if (run.actions.length) return { label: "Needs your input", tone: "attention" };
   if (run.completedAt || TERMINAL.has(run.state)) {
     if (run.state === "cancelled") return { label: "Cancelled", tone: "muted" };

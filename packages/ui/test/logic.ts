@@ -196,6 +196,17 @@ check("a Council that ended early says so in a few words, and why in its panel",
   assert.equal(label("codex · respond:codex · invalid. No further calls."), "Stopped early");
 });
 
+check("only a material point that stays open marks a Council as unsettled", () => {
+  const council = (severity: string, verdict: string, earlier = 0) => ({ ...finishedRun("c"), council: {
+    rounds: 3, attempts: [], packets: {}, responses: {}, checks: {}, outcome: { confirmed: true, rows: [] },
+    findings: [{ id: "F1", severity }], final: { verdicts: [{ id: "F1", verdict, reason: "" }], concerns: [] },
+    ...(earlier ? { earlier: Array(earlier).fill({}) } : {}),
+  } }) as unknown as RunProjection;
+  assert.deepEqual(runStatus(council("material", "disputed", 2)), { label: "Gemini left 1 open after 3 rounds", tone: "warn" });
+  assert.deepEqual(runStatus(council("minor", "disputed")), { label: "Gemini left 1 minor", tone: "ok" });
+  assert.deepEqual(runStatus(council("material", "addressed", 1)), { label: "Gemini marked all addressed after 2 rounds", tone: "ok" });
+});
+
 check("a list shows the same of a review without its text", () => {
   const partial = finishedRun("run_partial");
   partial.planning!.status = "partial";

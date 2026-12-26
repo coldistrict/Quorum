@@ -175,6 +175,11 @@ export function councilPacket(
           phase === "critique"
             ? "Derive the expected result independently from the brief, constraints and clarifications. Check each required condition against what the answer actually says, even if marked met. Recompute quantities and try a concrete counterexample or boundary case. Check for unstated assumptions, contradictions, missing steps and unsupported claims."
             : "Recheck the correction itself against the brief. Look for regressions and test whether the proposed fix resolves each original issue. The public response is a claim to verify, not proof.",
+          ...(run.council?.earlier
+            ? [
+                "These findings stayed open after an earlier check, and followUp says why. The answer was corrected since. Judge only the answer as it stands now. A finding is addressed once its defect no longer matters, even if the correction differs from the one proposed. Keep one open only for a defect you can still show in the text."
+              ]
+            : []),
           "A material defect changes the result, violates a requirement or makes the plan fail in a specific scenario. Give the triggering facts, the expected and actual result, and a testable correction. Use minor only for smaller concrete errors. Do not invent problems, infer facts from withheld evidence or report stylistic preferences. Keep analysis private and use empty arrays when appropriate."
         ]
       : []),

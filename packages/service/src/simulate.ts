@@ -119,7 +119,7 @@ export function simulatedPort(options: SimulationOptions): PlanningPort {
       if (input.authorization.kind === "council") {
         const conditions: string[] = task.requiredConditions ?? [];
         const document = sampleDocument(revised, conditions);
-        const rows = task.materialFindings.map(({ id }: { id: string }) => ({
+        const rows = (task.findings ?? task.materialFindings).map(({ id }: { id: string }) => ({
           id,
           decision: "accept",
           reason: "Simulated acceptance of " + id

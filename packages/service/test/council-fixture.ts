@@ -22,7 +22,9 @@ export function criticText(packet: CouncilPreview, extra = {}) {
     ...(phase === "critique"
       ? { findings: [finding] }
       : {
-          verdicts: [{ id: "F1", verdict: "disputed", reason: "Check the restart timing." }],
+          verdicts: JSON.parse(packet.message.split("\n").at(-1)!).findings.map(({ id }: Finding) => ({
+            id, verdict: "disputed", reason: "Check the restart timing."
+          })),
           concerns: [{ ...finding, id: "N1", issue: "The revision introduces a new race" }]
         }),
     ...extra
@@ -58,8 +60,10 @@ export function councilFixture(calls: PlanningCall[], scenario: Scenario = {}): 
       )
         return { output: "{", usage };
       const task = JSON.parse(input.prompt.split("\n\n").at(-1)!);
-      const document = fixtureDocument(changedBody, scenario.conditions);
-      const rows = task.materialFindings.map(({ id }: { id: string }) => ({
+      // A later round has to change the text again.
+      const round = task.earlierRounds ? ` Round ${task.earlierRounds.length + 1}.` : "";
+      const document = fixtureDocument(changedBody + round, scenario.conditions);
+      const rows = (task.findings ?? task.materialFindings).map(({ id }: { id: string }) => ({
         id,
         decision: scenario.reject ? "reject" : scenario.unchanged ? "unresolved" : "accept",
         reason: "A publishable explanation for " + id

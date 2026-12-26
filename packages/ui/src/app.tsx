@@ -9,7 +9,7 @@ import { DraftKeeper } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, humanize, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { ActionCard, AgentActivityEntry, AgentModelIdentity, ProviderRole, RunProjection } from "@collab/contracts";
+import { COUNCIL_ROUNDS, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
 import { ActionDrawer } from "./actions.tsx";
 import { Composer, ComposerDialog, type ComposerProps } from "./composer.tsx";
 import { describeError } from "./errors.ts";
@@ -314,7 +314,7 @@ export function App() {
           keepStageThreads: form.has("keepStageThreads"),
           planningProfile: form.get("planningProfile"),
           ...(form.get("planningProfile") === "deep" && form.has("autoCouncil")
-            ? { autoCouncil: { version: 1, effort: form.get("councilEffort") } } : {}),
+            ? { autoCouncil: { version: 1, effort: form.get("councilEffort"), rounds: COUNCIL_ROUNDS } } : {}),
           planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
             claude: { model: form.get("claudeModel"), effort: form.get("claudeEffort") },

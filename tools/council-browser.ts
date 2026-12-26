@@ -182,12 +182,26 @@ try {
   await fit(320);
   await fit(1440);
   await btn("Start collaboration").click();
-  await expect(page.getByRole("status").filter({ hasText: "Last version agreed by Codex and Claude: 2" })).toBeVisible();
-  await expect(page.getByText(/Gemini · Disputed/)).toBeVisible();
+  // This Gemini never agrees, so all three rounds run and what is left is shown.
+  const ended = page.getByRole("status").filter({ hasText: "Last version agreed by Codex and Claude: 4" });
+  await expect(ended).toContainText("Gemini left 4 open after 3 rounds");
+  await expect(open.getByRole("listitem").first()).toHaveText("F1 · Material · Disputed Check the restart timing.");
+  await expect(open).toContainText("could not settle these with Gemini in 3 rounds");
+  await expect(page.locator(".council-log h4")).toHaveText(["Round 1", "Round 2", "Round 3"]);
+  await expect(page.locator(".council-round summary")).toHaveText([/Round 2 · 0 of 2 settled/, /Round 1 · 0 of 1 settled/]);
+  await page.locator(".council-round summary").first().click();
+  await expect(page.locator(".council-round").first().getByText("Still open because").first()).toBeVisible();
+  await expect(page.locator(".gemini-history > details > summary")).toHaveText(
+    [/Critique/, /Check after round 1/, /Check after round 2/, /Check after round 3/]);
+  await fit(320);
+  await fit(1440);
+  const later = (await new AxeBuilder({ page: page as any }).analyze()).violations.filter((v) => ["critical", "serious"].includes(v.impact ?? ""));
+  assert.deepEqual(later.map((v) => v.id), []);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "rounds.png"), fullPage: true });
   const child = app.store.projection(new URL(page.url()).searchParams.get("run")!);
   assert.equal(child.council?.automatic, true);
   assert.equal(child.goal?.planningModels?.claude?.model, "claude-fable-5-2");
-  assert.equal(child.council?.attempts.length, 7);
+  assert.equal(child.council?.attempts.length, 19);
   assert.equal(child.council?.packets.final?.effort, "high");
   await expect(authorize).toHaveCount(0);
   await expect(approve).toHaveCount(0);
@@ -198,8 +212,8 @@ try {
   await expect(page.getByRole("button", { name: /Open Council/ })).toBeVisible();
   assert.deepEqual(checked, ["high"]);
   assert.deepEqual(posts, []);
-  assert.equal(sent.length, 5);
-  assert.equal(calls.length, 10);
+  assert.equal(sent.length, 7);
+  assert.equal(calls.length, 20);
 
   // Interrupt the first primary response, then open the same test state with
   // a fresh connection. Merely reading history must not run any providers.
