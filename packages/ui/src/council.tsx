@@ -456,7 +456,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
           </div>
           {run.waitingForMemory && (
             <p role="status">
-              Your Mac is low on memory. {appName} continues this review by itself once memory is free.
+              Your Mac is very low on memory. {appName} continues this review by itself once memory is free.
             </p>
           )}
           {c && (

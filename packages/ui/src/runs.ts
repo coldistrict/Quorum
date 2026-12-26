@@ -43,7 +43,7 @@ export function pressureNote(system: SystemState, runs: RunProjection[], selecte
   const affected = runs.some((run) => !run.completedAt &&
     (run.queued || run.waitingForMemory || runStatus(run).tone === "working"));
   if (!affected) return null;
-  const low = ["yellow", "red"].includes(system.lastSample?.memoryPressure ?? "");
-  return `Your Mac is ${low ? "low on memory" : "under heavy load"}. Steps already running will finish. ` +
+  const low = system.lastSample?.memoryPressure === "red";
+  return `Your Mac is ${low ? "very low on memory" : "under heavy load"}. Steps already running will finish. ` +
     "New ones wait until there is room, then continue by themselves.";
 }

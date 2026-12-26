@@ -63,7 +63,7 @@ export function ActionDrawer({
       </div>
       {heldForMemory ? (
         <p role="status">
-          Your Mac is low on memory. {appName} continues this review once memory has been free for a while, so you
+          Your Mac is very low on memory. {appName} continues this review once memory has been free for a while, so you
           can leave it. You can also retry now or cancel. If you quit {appName} first, press Retry next time.
         </p>
       ) : null}

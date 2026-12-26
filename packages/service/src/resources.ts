@@ -31,9 +31,12 @@ export class ResourceGovernor {
     };
   }
 
+  /**
+   * Work is held only when memory is really low. macOS warns well before that,
+   * even with 40% free, so then one call runs at a time and nothing stops.
+   */
   sample(sample: ResourceSample): ResourceState {
     const degraded =
-      sample.memoryPressure === "yellow" ||
       sample.memoryPressure === "red" ||
       (this.options.pauseOnUnknown === true && sample.memoryPressure === "unknown") ||
       sample.rssBytes > 2.5 * 1024 ** 3 ||
@@ -43,7 +46,7 @@ export class ResourceGovernor {
       reason: degraded
         ? `Resource pressure: ${sample.memoryPressure}; RSS ${Math.round(sample.rssBytes / 1024 ** 2)} MiB; event-loop lag ${sample.eventLoopLagMs.toFixed(1)} ms`
         : null,
-      serializeAgents: degraded,
+      serializeAgents: degraded || sample.memoryPressure === "yellow",
       admitHeavyWork: !degraded,
       lastSample: sample,
     };
@@ -56,7 +59,7 @@ export class ResourceGovernor {
 
   /** Nothing is running, so an old shortage no longer holds anything up. */
   rest(): void {
-    if (this.state.degraded) this.state = { ...this.state, degraded: false, reason: null, serializeAgents: false };
+    if (this.state.serializeAgents) this.state = { ...this.state, degraded: false, reason: null, serializeAgents: false };
   }
 }
 

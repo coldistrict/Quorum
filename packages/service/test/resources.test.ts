@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseKernelPressureLevel,
   parseMacMemoryPressure,
   ResourceGovernor,
+  worstPressure,
 } from "../src/resources.ts";
 
 describe("MacBook Neo resource controls", () => {
@@ -18,7 +20,7 @@ describe("MacBook Neo resource controls", () => {
     expect(parseMacMemoryPressure("unrecognized output")).toBe("unknown");
   });
 
-  it("serializes and stops admitting heavy work at a safe pressure boundary", () => {
+  it("takes turns when memory is a little short, and stops new work only when it is really low", () => {
     const governor = new ResourceGovernor();
     expect(
       governor.sample({
@@ -38,9 +40,32 @@ describe("MacBook Neo resource controls", () => {
         eventLoopLagMs: 5,
       }),
     ).toMatchObject({
+      degraded: false,
+      reason: null,
+      serializeAgents: true,
+      admitHeavyWork: true,
+    });
+    expect(
+      governor.sample({
+        rssBytes: 100 * 1024 ** 2,
+        memoryPressure: "red",
+        eventLoopLagMs: 5,
+      }),
+    ).toMatchObject({
       degraded: true,
       serializeAgents: true,
       admitHeavyWork: false,
     });
+  });
+
+  it("goes by the worse of free memory and the kernel's own level", () => {
+    const admits = (free: number, level: string) => new ResourceGovernor({ pauseOnUnknown: true }).sample({
+      rssBytes: 1, eventLoopLagMs: 0,
+      memoryPressure: worstPressure(parseMacMemoryPressure(`System-wide memory free percentage: ${free}%`), parseKernelPressureLevel(level)),
+    }).admitHeavyWork;
+    expect(admits(41, "2")).toBe(true);
+    expect(admits(10, "2")).toBe(true);
+    expect(admits(9, "1")).toBe(false);
+    expect(admits(41, "4")).toBe(false);
   });
 });

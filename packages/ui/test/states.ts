@@ -197,12 +197,17 @@ check("the memory note follows the service, and only while there is work to slow
   service.state.uiState = { selectedRunId: busy.runId };
   await open();
   const note = page.locator(".banner-warn");
-  await expect(note).toHaveText("Your Mac is low on memory. Steps already running will finish. New ones wait until there is room, then continue by themselves.");
+  await expect(note).toHaveText("Your Mac is very low on memory. Steps already running will finish. New ones wait until there is room, then continue by themselves.");
   // It used to be read once, when the page loaded, and then stayed for ever.
   service.send("system", calm);
   await expect(note).toHaveCount(0);
   service.send("system", pressed);
   await expect(note).toHaveCount(1);
+  // A milder shortage holds nothing up, so it is not blamed for a hold with another cause.
+  service.send("system", { ...pressed, lastSample: { ...pressed.lastSample, memoryPressure: "yellow", eventLoopLagMs: 400 } });
+  await expect(note).toContainText("Your Mac is under heavy load.");
+  service.send("system", pressed);
+  await expect(note).toContainText("very low on memory");
   // The review itself says the same, with what to do about it.
   busy.seq++;
   busy.waitingForMemory = true;

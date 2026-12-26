@@ -157,6 +157,37 @@ describe("what the app is told", () => {
     expect(server.activity.slice(before)).toEqual([[1, true], [0, false]]);
   }, 30_000);
 
+  it("keeps going while memory is a little short, one call at a time", async () => {
+    let running = 0, most = 0;
+    const log = join(tmpdir(), `quorum-turns-${process.pid}.jsonl`);
+    cleanups.push(() => rmSync(log, { force: true }));
+    const port = simulatedPort({ log, delayMs: 20 });
+    const planning = { codexBinary: "/unused", portFactory: () => ({
+      ...port,
+      async call(input: Parameters<typeof port.call>[0]) {
+        most = Math.max(most, ++running);
+        try { return await port.call(input); } finally { running--; }
+      }
+    }) };
+    for (const [reading, atOnce] of [["yellow", 1], ["green", 2]] as const) {
+      most = 0;
+      const server = await app({ memoryPressure: async () => reading, planning });
+      const id = server.coordinator.createRun({ goal: "Goes on", planningModels: models });
+      await expect.poll(() => server.store.projection(id).completedAt, { timeout: 10_000 }).toBeTruthy();
+      expect(server.activity).toEqual([[1, true], [0, false]]);
+      expect(most).toBe(atOnce);
+    }
+  }, 30_000);
+
+  it("continues a paused review by itself as soon as memory is no longer really low", async () => {
+    let reading: ResourceSample["memoryPressure"] = "red";
+    const server = await app({ memoryPressure: async () => reading, delayMs: 20, memoryHoldTiming: { settleMs: 1_500, maxMs: 1_500 } });
+    const id = server.coordinator.createRun({ goal: "Continues", planningModels: models });
+    await expect.poll(() => server.activity.at(-1), { timeout: 5_000 }).toEqual([1, false]);
+    reading = "yellow";
+    await expect.poll(() => server.store.projection(id).completedAt, { timeout: 15_000 }).toBeTruthy();
+  }, 30_000);
+
   it("does not call a review working while Codex waits for an answer in its call", async () => {
     let answered: Promise<unknown> | undefined;
     const log = join(tmpdir(), `quorum-question-${process.pid}.jsonl`);

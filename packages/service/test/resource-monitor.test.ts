@@ -176,12 +176,15 @@ describe("watching resources", () => {
   it("does not stay degraded once nothing is running", async () => {
     const m = setup();
     m.work(true);
-    m.pressure("yellow");
-    await m.monitor.fresh();
-    expect(m.governor.current().degraded).toBe(true);
-    m.work(false);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(m.governor.current()).toMatchObject({ degraded: false, reason: null, serializeAgents: false });
+    for (const pressure of ["yellow", "red"] as const) {
+      m.work(true);
+      m.pressure(pressure);
+      await m.monitor.fresh();
+      expect(m.governor.current()).toMatchObject({ degraded: pressure === "red", serializeAgents: true });
+      m.work(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(m.governor.current()).toMatchObject({ degraded: false, reason: null, serializeAgents: false });
+    }
   });
 
   it("never rests for a server that cannot tell when work begins", async () => {
