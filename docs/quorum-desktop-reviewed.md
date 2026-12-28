@@ -1,5 +1,7 @@
 # Quorum Desktop — implementation plan for the first Mac release
 
+> Historical Mac design review. For the shipped workflow, see the [review guide](reviews.md) and [Council limits](council.md#costs-and-recovery).
+
 **Design review · Version 2**
 
 Codex and Claude approved this revision against all three design requirements. Gemini identified seven material issues and one minor note. Claude requested changes to the next draft, so Duet retained version 2 and sent no final check.

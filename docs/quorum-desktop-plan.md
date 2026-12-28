@@ -1,5 +1,7 @@
 # Quorum Desktop · first Mac release
 
+> Historical Mac implementation plan. For the shipped workflow, see the [review guide](reviews.md) and [Council limits](council.md#costs-and-recovery).
+
 **Proposed implementation plan.** A separate session wrote the [proposal](quorum-desktop-proposal.md). Codex and Claude approved [version 2](quorum-desktop-reviewed.md) in Duet. Gemini reviewed that version. This handoff incorporates the critique, Claude’s two remaining requests and local feasibility checks. This revision awaits review.
 
 ## Decision

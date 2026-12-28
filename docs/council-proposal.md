@@ -1,5 +1,7 @@
 # Quorum Council proposal for peer review
 
+> Historical Council proposal. For the shipped workflow, see the [review guide](reviews.md) and [Council limits](council.md#costs-and-recovery).
+
 **Decision under review · 24 December 2026**
 
 Can an independent Gemini critique catch consequential mistakes that survive a Codex and Claude review, at an acceptable cost in calls and waiting time? Start in the working Duet app. Quorum is a working name. Defer renaming, desktop packaging, Android, networking and parallel scheduling. Preserve existing projects, the two-provider modes, High defaults, explicit Extra High and older records.

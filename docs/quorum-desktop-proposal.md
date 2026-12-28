@@ -1,5 +1,7 @@
 # Quorum Desktop
 
+> Historical Mac proposal. For the shipped workflow, see the [review guide](reviews.md) and [Council limits](council.md#costs-and-recovery).
+
 Quorum is a working name. **Build a local Apple silicon Mac app with Swift, AppKit and one embedded web view.** Double-clicking it should open the workspace with no Terminal, Chrome, checkout or development tools required. Keep Duet’s Preact interface and Node service. The service remains the sole owner of reviews, provider sessions and persistent state.
 
 ## Why this fits

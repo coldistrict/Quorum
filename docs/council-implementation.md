@@ -1,5 +1,7 @@
 # Council implementation plan
 
+> Historical Council implementation plan. For the shipped workflow, see the [review guide](reviews.md) and [Council limits](council.md#costs-and-recovery).
+
 **Product decision · 24 December 2026**
 
 Add a voluntary Gemini Neon critique to a finished Codex and Claude Deep review. The two primary reviewers keep responsibility for the answer. Gemini tests their reasoning independently and checks what they did with its findings. The original review remains usable throughout, even if the user cancels or Google is unavailable.
