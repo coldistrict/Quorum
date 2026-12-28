@@ -19,7 +19,7 @@ starting Part B.
 The following were read in full where requested:
 
 - `product/docs/advisor-and-gate-proposal.md`;
-- `tasks/2026-07-25-collaboration-product-blueprint/final-plan.md` §§3.7,
+- `tasks/.../final-plan.md` §§3.7,
   5.1, 8, and 12;
 - `product/docs/implementation-handoff.md`, including the 2026-07-27
   interactive-resource coordination section;
@@ -557,14 +557,14 @@ count.
 Implement the agreed two-arm worker-overhead gate and optional advisory
 supervisor in:
 
-Repository: /Users/coldistric/source/repos/codex-claude-communication
-Product:    /Users/coldistric/source/repos/codex-claude-communication/product
+Repository: <workspace>
+Product:    <repository>
 
 Read completely before editing:
 1. product/docs/codex-advisor-analysis.md (this is the controlling design)
 2. product/docs/advisor-and-gate-proposal.md (origin proposal; where it
    conflicts, the Codex analysis controls)
-3. tasks/2026-07-25-collaboration-product-blueprint/final-plan.md §§3.7,
+3. tasks/.../final-plan.md §§3.7,
    5.1, 8, and 12
 4. product/docs/implementation-handoff.md, including the 2026-07-27
    interactive-resource section
@@ -583,8 +583,8 @@ Hard constraints
   provider model turn. Metadata-only model catalog/preflight/doctor calls are
   allowed. Use deterministic fake adviser ports for all model-bearing tests.
 - Do not modify:
-  - tasks/2026-07-25-collaboration-product-blueprint/final-plan.md
-  - tasks/2026-07-25-collaboration-product-blueprint/verification.md
+  - tasks/.../final-plan.md
+  - tasks/.../verification.md
   - product/package-lock.json
   - any existing file under product/artifacts/
   - product/docs/advisor-and-gate-proposal.md

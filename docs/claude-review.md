@@ -2,7 +2,7 @@
 
 Reviewer: Claude (fresh session, no prior conversation context)
 Date: 2026-07-26 (initial pass and second adversarial pass)
-Scope: `product/` against `tasks/2026-07-25-collaboration-product-blueprint/final-plan.md`
+Scope: `product/` against `tasks/.../final-plan.md`
 (`collab-product-v3`), `verification.md`, the task evidence, `docs/implementation-handoff.md`,
 and the authoritative 2026-07-26 billing-policy update.
 
@@ -181,7 +181,7 @@ setSelectedRunId((current) => current ?? next.at(0)?.runId ?? null);
 
   ```json
   {"runsInStore":3,
-   "runIdsInApiOrder":["run_49419bb3-123 [starting]","run_542663a5-493 [completed_consensus]","run_fad96a39-98c [waiting_user]"],
+   "runIdsInApiOrder":["run_example_a [starting]","run_example_b [completed_consensus]","run_example_c [waiting_user]"],
    "displayedGoal":"Review the demo workspace and produce a one-paragraph summary both providers co-sign.",
    "displayedState":"starting","actionCardsShown":0,"anyRunSwitcherControl":0}
   ```

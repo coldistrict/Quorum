@@ -32,8 +32,8 @@ Changes completed:
 
 | Live run | Models | Calls | Reported tokens | Outcome |
 | --- | --- | ---: | ---: | --- |
-| `run_f1009d67-d206-45bd-948f-f49a7005d772` — 30-minute retrospective checklist | `gpt-5.6-luna` / high; `claude-opus-5[1m]` / medium | 7 | 48,455 | Both approved; three timed sections total 30 minutes; one follow-up action |
-| `run_f8e6fb2f-6e7e-47cd-bdb0-1a7ad7358aa7` — synthetic workshop comparison | Same | 7 | 51,315 | Both approved; correctly recommended $80 / 45-minute Option A over $100 / 60-minute Option B |
+| 30-minute retrospective checklist | `gpt-5.6-luna` / high; `claude-opus-5[1m]` / medium | 7 | 48,455 | Both approved; three timed sections total 30 minutes; one follow-up action |
+| synthetic workshop comparison | Same | 7 | 51,315 | Both approved; correctly recommended $80 / 45-minute Option A over $100 / 60-minute Option B |
 
 Both runs used subscription allowance at their recorded billing checks. Claude effort stayed at the app's medium default; the requested high reasoning applied to Codex. Token totals include reported input, cached input, and output; they are not dollar costs. The two source files' SHA-256 values were unchanged after the live run. Model agreement was not used as a substitute for checking the simple arithmetic and required output structure.
 

@@ -34,7 +34,7 @@ The native Choose folder button launched its `osascript` subprocess, but that st
 
 ## Live acceptance check
 
-On September 5, 2026, Computer Use submitted `run_541d4263-9ddd-4205-8c7b-69e94b5e687a` through the running app with the existing `codex-claude-communication` project folder. The brief requested a bounded two-session documentation review plan, with Sol and Opus at medium effort, an eight-minute limit, and ten maximum calls. Both providers used subscription allowance. The run reached `completed_consensus` after seven calls (58,544 tokens; 107 seconds of provider activity), with both approving the final document. Computer Use verified the project-labelled history entry and exported the run. Evidence is in `artifacts/project-routing-2026-09-05/live-result.json` and `live-export/`.
+On September 5, 2026, Computer Use submitted a review through the running app with an existing project folder. The brief requested a bounded two-session documentation review plan, with Sol and Opus at medium effort, an eight-minute limit, and ten maximum calls. Both providers used subscription allowance. The run reached `completed_consensus` after seven calls (58,544 tokens; 107 seconds of provider activity), with both approving the final document. Computer Use verified the project-labelled history entry and exported the run. Evidence is in `artifacts/project-routing-2026-09-05/live-result.json` and `live-export/`.
 
 The acceptance check found two failures:
 

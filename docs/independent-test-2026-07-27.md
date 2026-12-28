@@ -51,7 +51,7 @@ Real providers, both on proven subscription allowance (Codex ChatGPT Plus
 
 ### Run 1 — Codex adviser
 
-`run_522e0540-2786-4b04-85f0-3d3ecacfb405` → `completed_consensus`
+`consensus run` → `completed_consensus`
 `14:48:49.910Z`. Goal: read `pin-manifest.json`; both providers agreed on
 `collabdSchemaVersion` 2 and `codex-cli 0.146.0-alpha.3.1`.
 
@@ -67,7 +67,7 @@ Worker total 306,809 tokens / 6 bursts; `mixedCoordinatorBytes` 13,729 of
 
 ### Run 2 — Claude adviser
 
-`run_11350a72-456a-4543-b97c-064c8f701633` → `completed_disagreement`
+`disagreement run` → `completed_disagreement`
 `14:55:01.167Z`. Goal: read `package.json`.
 
 The workers reached an **explicit declared disagreement**, not consensus. This
@@ -111,8 +111,8 @@ The authoritative predicate is `AdvisorService.consumedWakeUnits`
 
 | Run | UI showed | Reactive consumed | Retrospective consumed |
 |---|---|---|---|
-| `run_522e0540…` | 2 | 1 | 1 |
-| `run_11350a72…` | 3 | 2 | 1 |
+| `consensus run` | 2 | 1 | 1 |
+| `disagreement run` | 3 | 2 | 1 |
 
 **Consequence:** the user is told the reactive budget is spent when it is not.
 In run 1 one reactive unit remained while the UI implied both were gone.

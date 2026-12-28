@@ -33,9 +33,9 @@ ready:
 ## Scope and base revision
 
 - Workspace:
-  `/Users/coldistric/source/repos/codex-claude-communication`
+  `<workspace>`
 - Product:
-  `/Users/coldistric/source/repos/codex-claude-communication/product`
+  `<repository>`
 - Base revision: unavailable. The supplied workspace has no `.git` directory
   or worktree pointer; `git rev-parse HEAD` reports that it is not a Git
   repository.
@@ -340,10 +340,7 @@ consumed; no further real canary is authorized.
 - Smoke passed with exactly two starts per provider (initial plus resume),
   four starts total, zero no-op invocations, complete usage, unchanged empty
   workspace, and stable identities:
-  - Codex thread
-    `019f9f0b-2176-7ec0-97e5-f1865f64f528`
-  - Claude session
-    `faed87ee-4cef-421c-b2dd-912b1dbb5165`
+  - Codex and Claude both resumed their original sessions.
   - both routes before and after: `subscription_allowance`
   - evidence digest:
     `8a7301d497640749eb5515495649b4d9906ca018426d928e928204a0d533cea5`

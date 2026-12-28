@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -5,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { digest } from "@collab/kernel";
 import {
+  GRANDFATHERED_CLAIMLESS_EVIDENCE,
   claimCanaryAuthorization,
   createCanaryEvidence,
   summarizeV13Evidence,
@@ -17,6 +19,13 @@ const artifactsDirectory = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../artifacts",
 );
+
+// These three original receipts include local paths and session IDs. A clean
+// checkout exercises the policy below without depending on a private archive.
+const archived = (name: string) => existsSync(join(artifactsDirectory, name));
+const smokeArchive = archived("v13-smoke.json");
+const failedArchive = archived("v13-collab-e2e-attempt-1.json");
+const completeArchive = smokeArchive && failedArchive && archived("v13-collab-e2e.json");
 
 function authorization(
   scope: "smoke" | "collab-e2e",
@@ -357,7 +366,46 @@ describe("V-13 canary evidence and aggregate ingestion", () => {
     );
   });
 
-  it("accepts the recorded artifacts: strict claim for the final E2E, exact-digest grandfathering for the two pre-mechanism histories", async () => {
+  it("limits claimless compatibility to exactly the two historical digests", () => {
+    expect(Object.keys(GRANDFATHERED_CLAIMLESS_EVIDENCE).sort()).toEqual([
+      "80c13bdf7343966baef7c9819442a1c2206c8210b2b77cc3ef606d690212af04",
+      "8a7301d497640749eb5515495649b4d9906ca018426d928e928204a0d533cea5",
+    ]);
+  });
+
+  it("accepts reordered evidence but rejects a change to the workspace result", () => {
+    const smoke = createCanaryEvidence({
+      suite: "V-13-smoke",
+      observedAt,
+      authorization: authorization("smoke"),
+      result: smokeResult(),
+    });
+    const reordered = {
+      ...smoke,
+      result: Object.fromEntries(Object.entries(smoke.result).reverse()),
+    };
+    expect(validateCanaryEvidence(reordered, "V-13-smoke").valid).toBe(true);
+    reordered.result.workspace = { unchanged: false };
+    expect(validateCanaryEvidence(reordered, "V-13-smoke").errors).toEqual(
+      expect.arrayContaining(["evidence:digest", "smoke:workspace"]),
+    );
+  });
+
+  it("rejects a claimless E2E success even with a valid digest and historical date", () => {
+    const { authorizationClaim: _omitted, ...result } = e2eResult();
+    const evidence = createCanaryEvidence({
+      suite: "V-13-collab-e2e",
+      observedAt,
+      authorization: authorization("collab-e2e"),
+      result,
+    });
+    const validation = validateCanaryEvidence(evidence, "V-13-collab-e2e");
+    expect(validation.valid).toBe(false);
+    expect(validation.errors).toEqual(["authorization_claim:missing"]);
+    expect(validation.grandfatheredClaim).toBeUndefined();
+  });
+
+  it.skipIf(!completeArchive)("accepts the recorded artifacts: strict claim for the final E2E, exact-digest grandfathering for the two pre-mechanism histories", async () => {
     const load = async (name: string) =>
       JSON.parse(await readFile(join(artifactsDirectory, name), "utf8"));
 
@@ -384,7 +432,7 @@ describe("V-13 canary evidence and aggregate ingestion", () => {
     expect(attempt1.evidence?.result.passed).toBe(false);
   });
 
-  it("grandfathers only the two exact canonical histories across harmless serialization changes", async () => {
+  it.skipIf(!smokeArchive)("grandfathers only the two exact canonical histories across harmless serialization changes", async () => {
     const smoke = JSON.parse(
       await readFile(join(artifactsDirectory, "v13-smoke.json"), "utf8"),
     );
@@ -426,7 +474,7 @@ describe("V-13 canary evidence and aggregate ingestion", () => {
     expect(semanticValidation.grandfatheredClaim).toBeUndefined();
   });
 
-  it("cannot relabel the preserved failed E2E as passing, even with a recomputed digest", async () => {
+  it.skipIf(!failedArchive)("cannot relabel the preserved failed E2E as passing, even with a recomputed digest", async () => {
     const prior = JSON.parse(
       await readFile(
         join(artifactsDirectory, "v13-collab-e2e-attempt-1.json"),

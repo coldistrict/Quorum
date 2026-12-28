@@ -40,7 +40,7 @@
     "gateVersion": "overhead-gate-v2",
     "referenceClassifier": "real-burst-v2",
     "referenceFixture": "packages/service/test/fixtures/v13-final-e2e-recorded.json",
-    "referenceFixtureSha256": "627534eefa05530589e8685b51fd05b9bcffefc1f5965f80096b07a8b54f35a7",
+    "referenceFixtureSha256": "16d96234cea4250f26203445b218ae4bc79f7c518c59a03173a4f25f39b6830e",
     "referenceChargedBytes": 15426,
     "referenceWorkerBursts": 6,
     "multiplier": 3,

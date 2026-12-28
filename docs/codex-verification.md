@@ -210,7 +210,7 @@ uncertain-card preservation.
 
 The original final-E2E database was quiescent (no WAL/SHM and no open writer
 found) before a filesystem copy was made. The immutable copy at
-`/private/tmp/codex-reverify-db-copy.4jmZLH/events.sqlite` passes SQLite
+`/private/tmp/codex-reverify-db-copy.example/events.sqlite` passes SQLite
 integrity checking and contains 38 hash-chained events and six usage rows.
 The event chain ends at
 `3f3b5471e4057084dcde69ea23ac935aeb790d652777bcd838540569d946ac5f`,

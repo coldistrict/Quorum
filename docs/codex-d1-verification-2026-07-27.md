@@ -19,13 +19,13 @@ Codex `null` `recommendationCode` to passing; neither condition occurred.
 ## Evidence and source state
 
 - Product root:
-  `/Users/coldistric/source/repos/codex-claude-communication/product`
+  `<repository>`
 - Preserved live state:
   `/private/tmp/collab-d1-verify-20260727T1644Z`
 - Live database:
   `/private/tmp/collab-d1-verify-20260727T1644Z/collab.sqlite`
 - Run:
-  `run_4e7a662b-06e3-456b-ad58-450adc1c7fb7`
+  `<run-id>`
 - Database SHA-256 after clean shutdown:
   `e561f1a982da3ada20e6a61e0dc00584ef8dea95ffa8217e2fed7531d9ae27f5`
 - `PRAGMA integrity_check`: `ok`
@@ -222,7 +222,7 @@ SELECT
                 'advisor_retrospective'
            THEN 1 ELSE 0 END) AS retrospective_consumed
 FROM advisor_ledger
-WHERE run_id = 'run_4e7a662b-06e3-456b-ad58-450adc1c7fb7';
+WHERE run_id = '<run-id>';
 ```
 
 Result: `reactive_consumed=2`, `retrospective_consumed=1`. There were exactly

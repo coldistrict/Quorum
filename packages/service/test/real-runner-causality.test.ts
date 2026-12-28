@@ -260,7 +260,7 @@ describe("failure attribution is carried from the failing call site", () => {
       metadataPreflight: async () => billing("codex"),
       runBurst: async () => {
         throw new Error(
-          "CODEX_APP_SERVER_EXIT:1:null:usage limit reached while running in /Users/coldistric/source/repos/codex-claude-communication",
+          "CODEX_APP_SERVER_EXIT:1:null:usage limit reached while running in /tmp/example/claude-test-project",
         );
       },
       close: async () => undefined,
