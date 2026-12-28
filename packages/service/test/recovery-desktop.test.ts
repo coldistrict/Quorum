@@ -153,9 +153,13 @@ describe("provider processes left behind", () => {
   it("leaves a reused process id alone", async () => {
     const file = join(folder(), "ledger.json");
     const child = helper();
-    await new Promise((settle) => setTimeout(settle, 300));
+    // Wait for the fixture to spawn its child before testing the ledger.
+    const grandchild = await vi.waitFor(() => {
+      const [pid] = childrenOf(child.pid!);
+      expect(pid).toBeDefined();
+      return pid!;
+    }, { timeout: 3_000 });
     const running = runningProcesses().get(child.pid!)!;
-    const [grandchild] = childrenOf(child.pid!);
     writeFileSync(file, JSON.stringify({
       boot: bootId(),
       processes: [{ pid: child.pid, started: "Mon Jan  1 00:00:00 2001", program: running.program }]
@@ -164,7 +168,7 @@ describe("provider processes left behind", () => {
     expect(report).toEqual({ stopped: [], remaining: [] });
     // Neither it nor the rest of its group is touched.
     expect(alive(child.pid!)).toBe(true);
-    expect(alive(grandchild!)).toBe(true);
+    expect(alive(grandchild)).toBe(true);
   });
 
   it("ignores a record made before the Mac restarted", async () => {
