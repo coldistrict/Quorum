@@ -45,7 +45,10 @@ const flags = [
   "--settings",
   JSON.stringify(settings)
 ];
-const environment = () => ({ HOME: homedir(), PATH: "/usr/bin:/bin" });
+// The CLI replaces its own file within seconds of starting when a newer version
+// exists. The new file no longer matches the pin, so every later review would
+// be refused. Only the exact word "true" turns that off.
+const environment = () => ({ HOME: homedir(), PATH: "/usr/bin:/bin", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
 const model = (effort: Effort) => "gemini-4-neon-" + effort;
 const syntheticTask =
   'This is a synthetic format check with no project data. Use no tools. Reply with only this JSON object: {"check":"neon"}';

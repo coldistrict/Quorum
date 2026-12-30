@@ -52,7 +52,9 @@ vi.mock("node:crypto", async (importOriginal) => {
   };
 });
 vi.mock("node:child_process", () => ({
-  execFile: (file: string, args: string[], _opts: unknown, complete: Function) => {
+  execFile: (file: string, args: string[], options: any, complete: Function) => {
+    // Every start counts: the CLI replaces its own file unless told not to, even for a version check.
+    expect(options.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
     if (args.includes("--verify")) expect(file).toBe("/usr/bin/codesign");
     const reset = (hours: number) => new Date(Date.now() + hours * 3600000).toISOString().slice(0, 19) + "Z";
     const weekly = reset(120);
@@ -94,7 +96,7 @@ vi.mock("node:child_process", () => ({
   },
   spawn: (_file: string, args: string[], options: any) => {
     expect(options.stdio).toBe("pipe");
-    expect(Object.keys(options.env).sort()).toEqual(["HOME", "PATH"]);
+    expect(Object.keys(options.env).sort()).toEqual(["AGY_CLI_DISABLE_AUTO_UPDATE", "HOME", "PATH"]);
     expect(args).toContain("--disable-telemetry");
     expect(args).toContain("--include-default-customizations=false");
     expect(JSON.parse(args[args.indexOf("--settings") + 1]!).useG1Credits).toBe(false);
