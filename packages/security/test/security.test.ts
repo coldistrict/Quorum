@@ -146,6 +146,11 @@ describe("V-9 loopback security and secret handling", () => {
     ];
     const redacted = redactSecrets(secrets.join("\n"));
     for (const secret of secrets) expect(redacted).not.toContain(secret);
+    expect(redactSecrets("token AbCdefghijklmnopqrstuv")).toBe("[REDACTED]");
+    // A person's document comes back as they wrote it.
+    for (const words of ["Use token authentication/authorization for the portal.", "The token internationalization work", "Bearer responsibilities-and-duties"]) {
+      expect(redactSecrets(words)).toBe(words);
+    }
     expect(escapeUntrustedText('<img src=x onerror="steal()">')).not.toContain("<img");
     expect(() => assertSafeAbsolutePath("/tmp/allowed/../escape", ["/tmp/allowed"])).toThrow(
       /PATH_OUTSIDE_ALLOWED_ROOTS/,

@@ -24,25 +24,38 @@ export function readFields(form: HTMLFormElement): Record<string, string | boole
 
 /**
  * Puts saved choices back through the same events a person would cause, so the
- * components that own them stay in step. Choosing a review mode reveals more
- * fields, so it goes first.
+ * components that own them stay in step. What to start with and the review mode
+ * decide which other fields there are, so they go first.
  */
 export function applyFields(form: HTMLFormElement, fields: Record<string, string | boolean>): void {
-  const profile = fields.planningProfile;
-  if (typeof profile === "string") {
-    form.querySelector<HTMLInputElement>(`input[name="planningProfile"][value="${CSS.escape(profile)}"]`)?.click();
-  }
+  const choose = (name: string) => {
+    const value = fields[name];
+    if (typeof value === "string") {
+      form.querySelector<HTMLInputElement>(`input[type="radio"][name="${name}"][value="${CSS.escape(value)}"]:not(:checked)`)?.click();
+    }
+  };
+  choose("start");
+  choose("planningProfile");
   // A name can only have been typed for a project of its own, which shows its field.
   const project = form.querySelector<HTMLSelectElement>("#recent-project");
   if (project && fields.projectName !== undefined && !project.value) {
     project.value = "fresh";
     project.dispatchEvent(new Event("change", { bubbles: true }));
   }
+  // Whatever the person changes before the rest is put back is newer.
+  const changed = new Set<string>();
+  const note = (event: Event) => changed.add((event.target as HTMLInputElement).name);
+  form.addEventListener("input", note);
   setTimeout(() => {
+    form.removeEventListener("input", note);
     for (const element of Array.from(form.elements) as HTMLInputElement[]) {
       const value = fields[element.name];
-      if (value === undefined || element.name === "planningProfile" || element.type === "hidden") continue;
-      if (element.type === "checkbox") {
+      if (value === undefined || element.type === "hidden" || changed.has(element.name)) continue;
+      if (element.type === "radio") {
+        if (element.value === value && !element.checked) element.click();
+      } else if (element.tagName === "SELECT" && !element.querySelector(`option[value="${CSS.escape(String(value))}"]`)) {
+        // The choice is no longer offered, so its default stands.
+      } else if (element.type === "checkbox") {
         if (element.checked !== value) element.click();
       } else if (element.value !== value) {
         element.value = String(value);
@@ -114,8 +127,9 @@ export class DraftKeeper {
     this.sending = true;
     let failed = false;
     try {
-      // Choices are kept with an unsent brief; without one the defaults return.
-      const response = await this.send(this.state.goal?.trim() ? this.state : { ...this.state, fields: {} });
+      // Choices are kept with an unsent brief or document; without one the defaults return.
+      const unsent = this.state.goal?.trim() || String(this.state.fields?.documentText ?? "").trim();
+      const response = await this.send(unsent ? this.state : { ...this.state, fields: {} });
       const refused = !response.ok && String((await response.json().catch(() => null))?.error);
       if (refused === "REQUEST_TOO_LARGE" && !this.warned) this.onTooLong();
       if (refused !== "REQUEST_TOO_LARGE") failed = Boolean(refused);

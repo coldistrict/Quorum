@@ -98,15 +98,16 @@ async function start(config: DesktopConfig) {
     onNotice: (notice) => send({ type: "notice", ...notice }),
     ...(config.simulate && config.sessionLifetimeMs ? { sessionLifetimeMs: config.sessionLifetimeMs } : {}),
     ...(simulation
-      ? { critic: simulation.critic, planning: { codexBinary: "/simulated", portFactory: simulation.factory } }
+      // Nor does a simulated review open other apps.
+      ? { openLink: async () => {}, reveal: async () => {}, critic: simulation.critic, planning: { codexBinary: "/simulated", portFactory: simulation.factory } }
       : config.antigravity
         ? { antigravityBinary: config.antigravity }
         : {}),
-    directoryPicker: () =>
+    directoryPicker: (purpose) =>
       new Promise((done) => {
         const id = ++requestId;
         pickers.set(id, done);
-        send({ type: "pick-folder", id });
+        send({ type: "pick-folder", id, purpose });
       })
   });
   let address: Awaited<ReturnType<typeof app.listen>>;

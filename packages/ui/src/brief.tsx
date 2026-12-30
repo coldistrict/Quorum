@@ -17,7 +17,7 @@ import { byProject, projectName } from "./projects.tsx";
 import { Sheet } from "./sheet.tsx";
 import { CLAUDE_MODELS, effortLabel, ProviderMark } from "./ui.tsx";
 
-export function BriefHeader() {
+export function BriefHeader({ document }: { document: boolean }) {
   return (
     <div class="brief-heading">
       <svg class="weave" viewBox="0 0 320 112" fill="none" aria-hidden="true">
@@ -39,7 +39,9 @@ export function BriefHeader() {
         ))}
       </svg>
       <h2 id="new-run-heading">New collaboration</h2>
-      <p>Two independent takes from Codex and Claude. One plan they both review.</p>
+      <p>{document
+        ? "Codex and Claude each check your document. You see what they found and what they changed."
+        : "Two independent takes from Codex and Claude. One plan they both review."}</p>
     </div>
   );
 }
@@ -252,19 +254,21 @@ export function Destination({
   );
 }
 
-export function HowItWorks() {
+export function HowItWorks({ document }: { document: boolean }) {
+  const steps = document ? ["Two separate reviews", "Suggested changes", "Both check the changes"]
+    : ["Independent drafts", "Cross-review", "Reviewed plan"];
   return (
     <aside class="how" aria-label="How a collaboration works">
       <span>
-        <MessageSquarePlus size={16} /> Independent drafts
+        <MessageSquarePlus size={16} /> {steps[0]}
       </span>
       <ArrowRight size={14} />
       <span>
-        <MessagesSquare size={16} /> Cross-review
+        <MessagesSquare size={16} /> {steps[1]}
       </span>
       <ArrowRight size={14} />
       <span>
-        <ShieldCheck size={16} /> Reviewed plan
+        <ShieldCheck size={16} /> {steps[2]}
       </span>
     </aside>
   );
@@ -344,6 +348,16 @@ export function Guide() {
               Work can end with a disagreement if progress stalls or a limit is reached.
             </p>
             <p>
+              To check something you wrote, choose <strong>A document I have</strong>. Both models review it. If
+              they object, Codex suggests exact changes and both check those. Your own version stays in the version
+              list.
+            </p>
+            <p>
+              With <strong>Keep going without me</strong>, the models never stop to ask. They choose a sensible
+              assumption instead and list it under <strong>Decided without you</strong>. Anything about money, sign-in
+              or your allowance still waits for you.
+            </p>
+            <p>
               Activity shows who is working and what comes next. Select a finished call to read the response.
               If work pauses, look under <strong>Needs attention</strong>.
             </p>
@@ -354,7 +368,13 @@ export function Guide() {
             </h3>
             <p>
               Read the evidence, assumptions and any disagreements before acting. Both providers can agree and
-              still be wrong. Your plan stays here until you choose to copy or export it.
+              still be wrong. <strong>How objections were handled</strong> lists what each reviewer raised and what
+              became of it. Your plan stays here until you copy or export it, unless you chose a folder for
+              finished answers under <strong>Review settings</strong>.
+            </p>
+            <p>
+              <strong>Start building</strong> saves the plan in your project and opens Claude Code, Claude Desktop or
+              Codex with an instruction to follow it. You press Send yourself.
             </p>
           </section>
           <section>

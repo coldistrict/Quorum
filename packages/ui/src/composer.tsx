@@ -1,10 +1,12 @@
-import type { RunProjection } from "@collab/contracts";
+import { lengthOf, type PlanningLength, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Destination, Examples, ModelFields } from "./brief.tsx";
 import { appName } from "./desktop.ts";
+import { DocumentField } from "./document-field.tsx";
 import { applyFields, readFields, type SavedState } from "./drafts.ts";
 import { ReviewSettings } from "./review-settings.tsx";
+import { SaveFolder } from "./save-folder.tsx";
 import { Sheet } from "./sheet.tsx";
 import { Icon } from "./ui.tsx";
 
@@ -33,7 +35,12 @@ export interface ComposerProps {
   /** Choices to put back, and a flag that turns true once a saved draft has loaded. */
   savedFields: () => SavedState["fields"];
   draftLoaded: boolean;
+  /** Turns true once the choices of the last review are known. */
+  choicesLoaded: boolean;
   onFields: (fields: Record<string, string | boolean>) => void;
+  onStartWith: (start: "question" | "document") => void;
+  saveFolder: string | undefined;
+  onSaveFolder: (choose: boolean) => void;
 }
 
 export function Composer(props: ComposerProps) {
@@ -60,7 +67,10 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     const fields = props.savedFields();
     if (fields && formRef.current) applyFields(formRef.current, fields);
-  }, [props.draftLoaded]);
+  }, [props.draftLoaded, props.choicesLoaded]);
+  const [document, setDocument] = useState(false);
+  const [documentLength, setDocumentLength] = useState<PlanningLength>("brief");
+  useEffect(() => props.onStartWith(document ? "document" : "question"), [document]);
   const { goal, setGoal } = props;
   useLayoutEffect(() => {
     if (submitError) errorRef.current?.focus();
@@ -103,26 +113,40 @@ export function Composer(props: ComposerProps) {
   );
   return (
     <form class="composer" ref={formRef} onSubmit={onSubmit} aria-busy={submitting}
-      onInput={(event) => props.onFields(readFields(event.currentTarget))}
+      onInput={(event) => {
+        const fields = readFields(event.currentTarget);
+        setDocumentLength(lengthOf(String(fields.documentText ?? "")));
+        props.onFields(fields);
+      }}
       onChange={(event) => props.onFields(readFields(event.currentTarget))}>
       <fieldset class="composer-fields" disabled={submitting}>
-      {legacyDemo ? workspaceField : null}
+      {legacyDemo ? workspaceField : (
+        <div class="review-mode start-with">
+          <span>Start with</span>
+          <div role="radiogroup" aria-label="Start with">
+            <label><input type="radio" name="start" value="question" checked={!document} onChange={() => setDocument(false)} />A question or goal</label>
+            <label><input type="radio" name="start" value="document" checked={document} onChange={() => setDocument(true)} />A document I have</label>
+          </div>
+        </div>
+      )}
+      {document && !legacyDemo && <DocumentField />}
       <div class="brief-box">
       <label class="goal-field">
         {legacyDemo
           ? "What should Codex and Claude accomplish together?"
-          : "Your brief"}
+          : document ? "What should they look for? (optional)" : "Your brief"}
         <textarea
           ref={goalRef}
           name="goal"
-          aria-label={legacyDemo ? undefined : "What would you like help answering, deciding, or planning?"}
-          rows={4}
-          required
+          aria-label={legacyDemo || document ? undefined : "What would you like help answering, deciding, or planning?"}
+          rows={document ? 2 : 4}
+          required={!document}
           value={goal}
           onInput={(event) => setGoal(event.currentTarget.value)}
           placeholder={
             legacyDemo
               ? "Describe the outcome both providers should deliver in the workspace…"
+              : document ? "Find mistakes, gaps and weak assumptions."
               : "What would you like to figure out together?"
           }
           onKeyDown={(event) => {
@@ -133,7 +157,7 @@ export function Composer(props: ComposerProps) {
           }}
         />
       </label>
-      {!legacyDemo && !goal && <Examples onChoose={value => { setGoal(value); goalRef.current?.focus(); }} />}
+      {!legacyDemo && !document && !goal && <Examples onChoose={value => { setGoal(value); goalRef.current?.focus(); }} />}
       </div>
       {!legacyDemo && <>{workspaceField}<ModelFields/></>}
       {legacyDemo ? (
@@ -254,7 +278,10 @@ export function Composer(props: ComposerProps) {
           </p>
         </details>
       ) : (
-        <ReviewSettings projectKey={workspace.trim() || projectRunId} />
+        <ReviewSettings projectKey={workspace.trim() || projectRunId} document={document ? documentLength : null}>
+          <SaveFolder folder={props.saveFolder} busy={!ready || workspacePickerOpen}
+            onChoose={() => props.onSaveFolder(true)} onStop={() => props.onSaveFolder(false)} />
+        </ReviewSettings>
       )}
       </fieldset>
       {submitError ? (
@@ -271,7 +298,7 @@ export function Composer(props: ComposerProps) {
         </small>
         <div class="composer-submit">
           <button class="btn btn-primary btn-lg" type="submit" disabled={!ready || submitting || workspacePickerOpen}>
-            {submitting ? <><span class="spinner" aria-hidden="true" /> Starting…</> : <>Start collaboration {Icon.arrow({ size: 16 })}</>}
+            {submitting ? <><span class="spinner" aria-hidden="true" /> Starting…</> : <>{document ? "Start review" : "Start collaboration"} {Icon.arrow({ size: 16 })}</>}
           </button>
           <small class="shortcut-hint">⌘ / Ctrl + Enter to start</small>
         </div>

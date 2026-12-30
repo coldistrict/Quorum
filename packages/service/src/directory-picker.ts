@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { FolderPurpose } from "@collab/contracts";
 
 const execFileAsync = promisify(execFile);
 
@@ -15,14 +16,20 @@ type PickerCommandResult =
   | { kind: "cancelled" }
   | { kind: "unavailable" };
 
-function pickerCommands(platform: NodeJS.Platform): PickerCommand[] {
+const PROMPTS: Record<FolderPurpose, string> = {
+  project: "Choose a project or workspace",
+  save: "Choose where to save finished answers",
+  build: "Choose the folder to build in",
+};
+
+function pickerCommands(platform: NodeJS.Platform, prompt: string): PickerCommand[] {
   if (platform === "darwin") {
     return [
       {
         command: "/usr/bin/osascript",
         args: [
           "-e",
-          'POSIX path of (choose folder with prompt "Choose a project or workspace")',
+          `POSIX path of (choose folder with prompt "${prompt}")`,
         ],
         cancelExitCodes: [1],
         cancelStderrPattern: /-128\b/,
@@ -34,7 +41,7 @@ function pickerCommands(platform: NodeJS.Platform): PickerCommand[] {
     const script = [
       "Add-Type -AssemblyName System.Windows.Forms",
       "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
-      "$dialog.Description = 'Choose a project or workspace'",
+      `$dialog.Description = '${prompt}'`,
       "$dialog.ShowNewFolderButton = $true",
       "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {",
       "  [Console]::Out.Write($dialog.SelectedPath)",
@@ -63,13 +70,13 @@ function pickerCommands(platform: NodeJS.Platform): PickerCommand[] {
         args: [
           "--file-selection",
           "--directory",
-          "--title=Choose a project or workspace",
+          `--title=${prompt}`,
         ],
         cancelExitCodes: [1],
       },
       {
         command: "kdialog",
-        args: ["--title", "Choose a project or workspace", "--getexistingdirectory", "."],
+        args: ["--title", prompt, "--getexistingdirectory", "."],
         cancelExitCodes: [1],
       },
     ];
@@ -119,8 +126,9 @@ async function runPickerCommand(spec: PickerCommand): Promise<PickerCommandResul
  */
 export async function pickNativeDirectory(
   platform: NodeJS.Platform = process.platform,
+  purpose: FolderPurpose = "project",
 ): Promise<string | null> {
-  const commands = pickerCommands(platform);
+  const commands = pickerCommands(platform, PROMPTS[purpose]);
   if (!commands.length) throw new Error("DIRECTORY_PICKER_UNSUPPORTED_PLATFORM");
 
   for (const command of commands) {

@@ -43,6 +43,7 @@ export interface Scenario {
   alter?: (input: PlanningCall, output: any) => void;
   before?: (input: PlanningCall) => Promise<void>;
   body?: string;
+  assumptions?: string[];
 }
 export function councilFixture(calls: PlanningCall[], scenario: Scenario = {}): PlanningPort {
   const base = fixturePort({ conditions: scenario.conditions ?? [] });
@@ -51,7 +52,11 @@ export function councilFixture(calls: PlanningCall[], scenario: Scenario = {}): 
     async call(input) {
       if (input.authorization.kind !== "council") {
         const response = await base.call(input);
-        if (input.phase === "synthesis") (response.output as any).result.body = scenario.body ?? originalBody;
+        if (input.phase === "synthesis") {
+          const { result } = response.output as any;
+          result.body = scenario.body ?? originalBody;
+          if (scenario.assumptions) result.assumptions = scenario.assumptions;
+        }
         return response;
       }
       calls.push(input);

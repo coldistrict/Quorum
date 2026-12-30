@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkCodexContract, checkProjectContract, observeRuntime, fileHash } from '../src/runtime.ts';
+import { acceptsCodexUpdate, checkCodexContract, checkProjectContract, observeRuntime, fileHash, unknownFeatures } from '../src/runtime.ts';
 import { modelCallStructure } from '../../../tools/model-call-structure.ts';
 import { evaluateCodexPreflight, evaluateClaudePreflight } from '../src/policy.ts';
 import { ClaudeAgentAdapter, parseClaudeBillingUsage } from '../src/claude-adapter.ts';
@@ -17,6 +17,22 @@ describe('measured runtime compatibility and billing diagnostics',()=>{
     expect(checkCodexContract(schema)).toEqual([]);delete schema.definitions.TurnStartParams.properties.outputSchema;expect(checkCodexContract(schema)).toContain('turn/start structured output and input');
   });
   it('does not report a missing runtime as a successful pin check',async()=>{const r=await observeRuntime('codex','/missing/runtime');expect(r.versionMatches).toBe(false);expect(r.schemaMatches).toBe(false);expect(r.trace.join()).toContain('runtime probe');});
+  it('accepts only a newer, signed Codex with the tested interface and no new features',()=>{
+    const tested='codex-cli 0.180.0-alpha.5.1';
+    const same={interfaceUnchanged:true,signed:true,newFeatures:[] as string[]};
+    for(const version of ['codex-cli 0.180.0-alpha.6','codex-cli 0.180.0','codex-cli 0.181.2','codex-cli 1.0.0-beta.1'])expect(acceptsCodexUpdate(version,tested,same),version).toBe(true);
+    for(const version of ['codex-cli 0.179.9','codex-cli 0.99.0','codex 0.181.0','codex-cli 0.181.0 (fork)','unavailable',''])expect(acceptsCodexUpdate(version,tested,same),version).toBe(false);
+    expect(acceptsCodexUpdate('codex-cli 0.181.0',tested,{...same,interfaceUnchanged:false})).toBe(false);
+    expect(acceptsCodexUpdate('codex-cli 0.181.0',tested,{...same,signed:false})).toBe(false);
+    expect(acceptsCodexUpdate('codex-cli 0.181.0',tested,{...same,newFeatures:['web_agent']})).toBe(false);
+  });
+  it('finds features an update turned on, and trusts no list it cannot read',()=>{
+    const row=(name:string,stage:string,on:boolean)=>name.padEnd(41)+stage.padEnd(19)+on;
+    const listing=[row('apps','stable',true),row('web_agent','stable',true),row('old','removed',true),row('soon','under development',false)].join('\n');
+    expect(unknownFeatures(listing,['apps'])).toEqual(['web_agent']);
+    expect(unknownFeatures(listing,['apps','web_agent'])).toEqual([]);
+    for(const text of ['','no such command'])expect(unknownFeatures(text,[])).toHaveLength(1);
+  });
   it('hashes every byte of a program read in pieces',async()=>{
     const folder=mkdtempSync(join(tmpdir(),'runtime-hash-'));
     try {

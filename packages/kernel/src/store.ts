@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   getPlanningLimits,
+  MORE_TIME_MINUTES,
   isAutoCouncil,
   reviewsForDocument,
   PROVIDER_ROLES,
@@ -18,7 +19,7 @@ import { canonicalJson, digest, newId, sha256 } from "./canonical.ts";
 import { KernelError } from "./errors.ts";
 import { councilOrigin } from "./council.ts";
 import { applyEvent, replay, replayOwned } from "./projection.ts";
-import { debateRounds, draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
+import { applyEdits, debateRounds, draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
 import type { UsageRecord } from "./overhead.ts";
 
 const GENESIS_HASH = "0".repeat(64);
@@ -47,7 +48,7 @@ const USER_ONLY = new Set([
   "cancelled",
 ]);
 const COORDINATOR_ONLY = new Set([
-  'planning_context', 'debate_finished', 'planning_finished',
+  'planning_context', 'document_supplied', 'debate_finished', 'planning_finished',
   "worker_started",
   "barrier_released",
   "work_claimed",
@@ -661,6 +662,9 @@ export class EventStore {
         ...(goal.council ? { council: goal.council } : {}),
         ...(goal.planningModels ? { planningModels: goal.planningModels } : {}),
         ...(goal.planningProfile !== undefined ? { planningProfile: goal.planningProfile } : {}),
+        ...(goal.planningLength !== undefined ? { planningLength: goal.planningLength } : {}),
+        ...(goal.unattended !== undefined ? { unattended: goal.unattended } : {}),
+        ...(goal.document ? { document: goal.document } : {}),
         workspace: goal.workspace,
         constraints: goal.constraints,
         ...(goal.attachments ? { attachments: goal.attachments } : {}),
@@ -763,7 +767,7 @@ export class EventStore {
         }
       }
     }
-    if (['planning_context','planning_step','debate_finished','document_posted','document_reviewed','planning_finished','clarification_answered','planning_extension'].includes(command.type)) {
+    if (['planning_context','planning_step','debate_finished','document_supplied','document_posted','document_reviewed','planning_finished','clarification_answered','planning_extension'].includes(command.type)) {
       if (!projection.planning) throw new Error('PLANNING_RUN_REQUIRED');
       const p = projection.planning;
       const payload = command.payload as any;
@@ -793,6 +797,17 @@ export class EventStore {
       }
       if (command.type === 'planning_context' && p.context.length) throw new Error('PLANNING_CONTEXT_IMMUTABLE');
       if (command.type === 'planning_step' && ['cross_review','synthesis','review','revision'].includes(payload.step?.phase) && !projection.barrierReleased) throw new Error('BARRIER_CLOSED');
+      const supplied = projection.goal!.document;
+      if (command.type === 'document_supplied') {
+        const doc = payload.document;
+        if (!supplied || p.documents.length || doc?.author !== 'owner' || doc.number !== 1 || doc.body !== supplied.text) throw new Error('DOCUMENT_SEQUENCE_INVALID');
+        validateDocument(doc, [], []);
+      }
+      if (command.type === 'document_posted' && supplied) {
+        const doc = payload.document;
+        const previous = p.documents.at(-1);
+        if (!previous || doc.title !== previous.title || applyEdits(previous.body, doc.edits) !== doc.body) throw new Error('DOCUMENT_CHANGED_OUTSIDE_EDITS');
+      }
       if (command.type === 'document_posted') {
         const doc = payload.document;
         validateDocument(doc, projection.goal!.completionEvidence, p.context.map(e => e.id));
@@ -814,6 +829,10 @@ export class EventStore {
       if (command.type === 'planning_finished' && !p.documents.at(-1)?.body.trim()) throw new Error('DOCUMENT_REQUIRED');
       if (command.type === 'clarification_answered' && (!payload.answer?.trim() || !projection.actions.some(a => a.id === payload.cardId && a.kind === 'needs_input'))) throw new Error('CLARIFICATION_ANSWER_REQUIRED');
       if (command.type === 'planning_extension' && (profile !== 'standard' || p.extensionFocus || !payload.focus?.trim() || !projection.actions.some(a => a.id === payload.cardId && a.kind === 'disagreement'))) throw new Error('PLANNING_EXTENSION_INVALID');
+    }
+    if (command.type === "human_override" && (command.payload as any).decision === "more_time" &&
+        (!projection.planning || (command.payload as any).minutes !== MORE_TIME_MINUTES)) {
+      throw new KernelError("INVALID_EVENT", "More time is granted one step at a time");
     }
     if (
       command.type === "budget_extended" ||

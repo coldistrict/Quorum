@@ -500,7 +500,8 @@ export class ClaudeAgentAdapter {
         });
       }
       if (candidate.type === "result" && (candidate.is_error || candidate.subtype !== "success")) {
-        throw new Error(`CLAUDE_BURST_FAILED:${(candidate.errors ?? []).join(";")}`);
+        // A failure such as a lost sign-in is told in the result, not in the list of errors.
+        throw new Error(`CLAUDE_BURST_FAILED:${[...(candidate.errors ?? []), ...(candidate.is_error && candidate.result ? [candidate.result] : [])].join(";")}`);
       }
       messages.push(message);
       this.options.onMessage?.(message);

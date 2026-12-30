@@ -1,10 +1,29 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { bundledClaudeCliPath, CodexAppServerClient, scrubProviderEnvironment } from "@collab/adapters";
-import type { RunProjection } from "@collab/contracts";
+import type { BuildApp, RunProjection } from "@collab/contracts";
 import { verifyProjectFolder } from "./planning-project.ts";
 
 const execute = promisify(execFile);
+
+/** Shows a file this service wrote. The page never supplies the path. */
+export async function revealInFinder(path: string): Promise<void> {
+  await execute("/usr/bin/open", ["-R", path], { timeout: 10_000 });
+}
+
+/**
+ * The documented links that open a new coding session with its prompt filled
+ * in. None of them sends it: the person reads it and presses Return.
+ */
+export function buildLink(app: BuildApp, folder: string, prompt: string): string {
+  const [at, text] = [encodeURIComponent(folder), encodeURIComponent(prompt)];
+  return app === "claude-code" ? `claude-cli://open?cwd=${at}&q=${text}`
+    : app === "claude-desktop" ? `claude://code/new?q=${text}&folder=${at}`
+    : `codex://threads/new?prompt=${text}&path=${at}`;
+}
+export async function openLink(url: string): Promise<void> {
+  await execute("/usr/bin/open", [url], { timeout: 10_000 });
+}
 
 // The browser selects a recorded step. Neither a command, a path nor an arbitrary
 // native session identifier can be supplied by the browser.

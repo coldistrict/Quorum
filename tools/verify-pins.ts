@@ -1,4 +1,4 @@
-import { fileHash, observeRuntime, readClaudeSdkManifest } from "../packages/adapters/src/runtime.ts";
+import { fileHash, observeRuntime, readClaudeSdkManifest, unknownFeatures } from "../packages/adapters/src/runtime.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -58,7 +58,8 @@ const generatedHash = observed.schemaHash;
 const { stdout: featureOutput } = await execFileAsync(manifest.codex.binary, ["features", "list"], {
   timeout: 10_000,
 });
-if (!featureOutput.trim()) fail("codex.features", "empty feature listing");
+const newFeatures = unknownFeatures(featureOutput, manifest.codex.enabledFeatures);
+if (newFeatures.length) fail("codex.features", newFeatures);
 if (!manifest.claude.watchItems.some((item: string) => item.includes("--bare"))) {
   fail("claude.bareWatch", "missing");
 }

@@ -1,6 +1,10 @@
 import { appName } from "./desktop.ts";
 import { Copy, Check, FileText } from "lucide-preact";
-import { assessConditions, planningElapsedMs, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
+import {
+  answerMarkdown, assessConditions, DECIDED_FOR_YOU, DISPOSITION_LABEL, handledObjections, planningElapsedMs, reviewsForDocument,
+  type DocumentEdit, type HandledObjection, type PlanningReview, type ProviderRole, type RunProjection,
+} from "@collab/contracts";
+import { StartBuilding } from "./build-plan.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { memo } from "./render.tsx";
@@ -12,8 +16,10 @@ export { planningStages };
 
 /** Safe Markdown subset: all source text remains Preact text nodes, never innerHTML. */
 function inline(text: string) {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g).map((part, i) => {
-    if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{part.slice(2, -2)}</strong>;
+  // An asterisk beside a space is a multiplication sign or a footnote, not emphasis.
+  return text.split(/(\*\*[^*]+\*\*|(?<![\w*])\*[^\s*](?:[^*]*[^\s*])?\*(?![\w*])|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g).map((part, i) => {
+    if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{part.slice(2, -2)}</strong>;
+    if (part.length > 2 && part.startsWith("*") && part.endsWith("*")) return <em key={i}>{part.slice(1, -1)}</em>;
     if (part.startsWith("`") && part.endsWith("`")) return <code key={i}>{part.slice(1, -1)}</code>;
     const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
     if (link) {
@@ -31,6 +37,12 @@ function inline(text: string) {
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div class="document-markdown">{markdownBlocks(text.split(/\r?\n/), 0)}</div>;
 });
+
+/** Text files are often broken at a fixed width. Such lines read as one; short lines of their own stay apart. */
+export function joinWrapped(lines: string[]): string | null {
+  const wrapped = lines.length > 1 && lines.slice(0, -1).every((line) => line.length >= 40 && line.length <= 100 && !/(?: {2}|\\)$/.test(line));
+  return wrapped ? lines.map((line) => line.trim()).reduce((text, line) => text + (/[a-z]-$/.test(text) && /^[a-z]/.test(line) ? "" : " ") + line) : null;
+}
 
 const listMarker = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
 
@@ -100,7 +112,8 @@ function markdownBlocks(lines: string[], depth: number): ComponentChildren[] {
       while (i < lines.length) {
         const marker = lines[i]!.match(listMarker);
         if (!marker || marker[1]!.length !== indent || (marker[3] !== undefined) !== ordered) break;
-        const column = lines[i++]!.length - marker[4]!.length;
+        const opening = lines[i++]!;
+        const column = opening.length - marker[4]!.length;
         const children: string[] = [];
         // Only indented blocks belong to this item. Strip one level so a
         // nested list or code fence is parsed in its own scope.
@@ -111,10 +124,13 @@ function markdownBlocks(lines: string[], depth: number): ComponentChildren[] {
           children.push(next.slice(Math.min(column, spaces)));
           i++;
         }
+        const own = children.findIndex((next) => !next.trim() || /^\s*(?:#|```|\|)/.test(next) || listMarker.test(next));
+        const continued = children.slice(0, own < 0 ? children.length : own);
+        const text = joinWrapped([opening, ...continued]);
         entries.push(
           <li value={ordered ? Number(marker[3]) : undefined}>
-            {inline(marker[4]!)}
-            {markdownBlocks(children, depth + 1)}
+            {inline(text ? text.replace(/^(?:[-*+]|\d{1,9}[.)])\s+/, "") : marker[4]!)}
+            {markdownBlocks(text ? children.slice(continued.length) : children, depth + 1)}
           </li>,
         );
       }
@@ -126,7 +142,7 @@ function markdownBlocks(lines: string[], depth: number): ComponentChildren[] {
     while (i < lines.length && lines[i]!.trim() && !/^(?:#|```)/.test(lines[i]!) && !listMarker.test(lines[i]!)) {
       paragraph.push(lines[i++]!);
     }
-    blocks.push(<p>{inline(paragraph.join("\n"))}</p>);
+    blocks.push(<p>{inline(joinWrapped(paragraph) ?? paragraph.join("\n"))}</p>);
   }
   return blocks;
 }
@@ -218,7 +234,9 @@ function ReviewCard({ role, review }: { role: ProviderRole; review: PlanningRevi
                     {objection.severity}
                   </span>
                   <div>
+                    {objection.quote && <blockquote class="objection-quote">{objection.quote}</blockquote>}
                     <p>{inline(objection.issue)}</p>
+                    {objection.missing && <p class="objection-fix"><strong>Missing</strong> {inline(objection.missing)}</p>}
                     <p class="objection-fix">
                       <strong>Suggested correction</strong> {inline(objection.correction)}
                     </p>
@@ -232,6 +250,63 @@ function ReviewCard({ role, review }: { role: ProviderRole; review: PlanningRevi
         <p class="doc-empty">No approval recorded for this revision yet.</p>
       )}
     </article>
+  );
+}
+
+const sentence = (text: string) => text.trim().replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
+/** The person's document starts with its title, which the page already shows. */
+const withoutTitle = (body: string, title: string) => {
+  const [first = "", ...rest] = body.trimStart().split("\n");
+  return first.replace(/^#{1,2}\s+|\s*#*\s*$/g, "") === title && /^#{1,2}\s/.test(first) ? rest.join("\n") : body;
+};
+
+const DISPOSITION_TONE = { addressed: "ok", retained: "warn", withdrawn: "muted" } as const;
+
+/** What the reviewers objected to on the way here, and what became of it. */
+function Handled({ items }: { items: HandledObjection[] }) {
+  const kept = items.filter((item) => item.disposition === "retained").length;
+  const summary = [
+    `${items.length} raised`,
+    kept ? `${kept} kept as it was` : "all settled",
+  ].join(" · ");
+  return (
+    <details class={items.length > 4 ? "doc-section handled handled-long" : "doc-section handled"} open={items.length <= 4}>
+      <summary>
+        <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
+        <h3>How objections were handled</h3> <small>{summary}</small>
+      </summary>
+      <ul class="objections">
+        {items.map((item) => (
+          <li key={item.id} class="objection">
+            <span class={`badge badge-${DISPOSITION_TONE[item.disposition]}`}>{DISPOSITION_LABEL[item.disposition]}</span>
+            <div>
+              <p>{inline(item.issue ?? "An objection from an earlier review.")}</p>
+              <p class="objection-fix">
+                {item.raisedBy && <><strong>Raised by {PROVIDER_NAME[item.raisedBy]}</strong> </>}{inline(item.reason)}
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** Each passage that was changed in the person's own document. Nothing else was. */
+function Edits({ edits }: { edits: DocumentEdit[] }) {
+  return (
+    <section class="doc-section edits">
+      <h3>What changed in your document</h3>
+      <ul>
+        {edits.map((edit, i) => (
+          <li key={i}>
+            <p class="edit-reason">{inline(edit.reason)}</p>
+            <p class="edit-before"><span>Before</span> <del>{edit.find}</del></p>
+            <p class="edit-after"><span>After</span> {edit.replace ? <ins>{edit.replace}</ins> : <em>Removed</em>}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -260,7 +335,10 @@ function Diagnostic({ summary, children }: { summary: ComponentChildren; childre
   return <Folded class="diag" summary={summary}>{children}</Folded>;
 }
 
-export function PlanningView({ run, onExport, connected, council }: { council?:ComponentChildren; connected: boolean; run: RunProjection; onExport: () => void }) {
+export function PlanningView({ run, onExport, connected, council, post }: {
+  council?: ComponentChildren; connected: boolean; run: RunProjection; onExport: () => void;
+  post?: (path: string, payload?: unknown) => Promise<Response>;
+}) {
   const p = run.planning!;
   const [copy, setCopy] = useState<{ revision: string; label: string } | null>(null);
   const copyRequest = useRef(0);
@@ -278,6 +356,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
   const latestChallenge = stages.findLast(stage => stage.key.startsWith("cross"));
   const progress = stages.filter(stage => !stage.key.startsWith("cross") || stage === latestChallenge);
   const stageCopy: Record<string, string> = {
+    review: "Codex and Claude are each reviewing your document as you wrote it.",
     proposal: "Each provider writes a draft from your brief before seeing the other’s answer.",
     cross: "Each provider checks the other’s draft for missing details and weak assumptions.",
     synthesis: "The drafts and feedback are being combined into one document.",
@@ -286,11 +365,19 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
     : !active ? "Checking readiness"
     : active.key === "proposal" ? "Writing independent drafts"
     : active.key === "cross" ? "Comparing the two drafts"
-    : active.key.startsWith("cross:") ? active.label : "Combining the best ideas";
+    : active.key.startsWith("cross:") ? active.label
+    : active.key.startsWith("review:") ? "Reviewing your document" : "Combining the best ideas";
   const doc = p.documents.find((d) => d.number === revisionNumber) ?? current;
   const historical = Boolean(doc && current && doc.number !== current.number);
   const copyLabel = copy && copy.revision === doc?.revision ? copy.label : "";
   const reviews = doc ? reviewsForDocument(p, doc) : [];
+  const supplied = Boolean(run.goal?.document);
+  const decided = (doc?.assumptions ?? []).filter((line) => line.startsWith(DECIDED_FOR_YOU));
+  const handled = historical ? [] : handledObjections(p);
+  // A change to the person's own text can leave or cause a problem. They need to see that before they use it.
+  const openIssues = run.goal?.document && run.completedAt && !historical && doc?.edits?.length
+    ? [...new Set([...doc.unresolved, ...p.issues])].map((line) => line.replace(/^(codex|claude): /, (_, role: ProviderRole) => `${PROVIDER_NAME[role]}: `))
+    : [];
   const usage = p.steps.filter((s) => s.phase === "usage");
   const rejected = p.steps.filter((s) => s.phase === "output_rejected");
   const repairs = p.attempts?.filter(a => a.repairOf).length;
@@ -305,8 +392,8 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
       ? "Ready for your consideration"
       : doc
         ? run.completedAt
-          ? "Partial result"
-          : "Draft under review"
+          ? supplied ? "Objections remain" : "Partial result"
+          : supplied ? "Under review" : "Draft under review"
         : run.completedAt ? "No document produced" : "Pending";
   const resultTone = historical ? "muted" : p.status === "ready" ? "ok" : doc ? (run.completedAt ? "warn" : "working") : "muted";
   const agreement = historical
@@ -358,7 +445,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
         <header class="document-head">
           <p class="eyebrow">
             <FileText size={15}/> Shared document
-            {doc && <small class="document-meta">Written by {PROVIDER_NAME[doc.author]} · {formatClock(doc.createdAt)}</small>}
+            {doc && <small class="document-meta">{doc.author === "owner" ? "Written by you" : supplied ? `Your document, changed by ${PROVIDER_NAME[doc.author]}` : `Written by ${PROVIDER_NAME[doc.author]}`} · {formatClock(doc.createdAt)}</small>}
           </p>
           <h2 id="document-heading">
             {doc?.title ?? (run.completedAt ? "No completed document" : run.waitingForMemory ? "Waiting for memory" : run.actions.length ? "Waiting for your input" : heading)}
@@ -374,10 +461,26 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
               {fulfillmentLabel}
             </Fact>
           </div>}
+          {decided.length > 0 && (
+            <div class="decided">
+              <strong>Decided without you</strong>
+              <ul>{decided.map((line) => <li key={line}>{inline(sentence(line.slice(DECIDED_FOR_YOU.length)))}</li>)}</ul>
+              <p>To change one, choose Continue in project and say what you want instead.</p>
+            </div>
+          )}
+          {run.goal?.document?.text.includes("[REDACTED]") && !historical && (
+            <p class="document-redacted">Something in your document looked like a password or a key. It shows as [REDACTED] here, and the models did not see it. Your own file is unchanged.</p>
+          )}
+          {openIssues.length > 0 && (
+            <div class="decided still-open">
+              <strong>Still open after these changes</strong>
+              <ul>{openIssues.map((line) => <li key={line}>{inline(line)}</li>)}</ul>
+            </div>
+          )}
           {!historical && !run.council && council}
           {!historical && (p.debateStop || p.revisionStop) && (
             <div class="review-outcome">
-              <strong>{rounds} challenge {rounds === 1 ? "round" : "rounds"} · {revisions} {revisions === 1 ? "revision" : "revisions"}</strong>
+              <strong>{!supplied && `${rounds} challenge ${rounds === 1 ? "round" : "rounds"} · `}{revisions} {revisions === 1 ? "revision" : "revisions"}</strong>
               {p.debateStop && <p>{p.debateStop}</p>}
               {p.revisionStop && <p>{p.revisionStop}</p>}
             </div>
@@ -410,7 +513,7 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
               <button type="button" class="btn btn-sm" onClick={async () => {
                 const request = ++copyRequest.current;
                 let label = "Copied";
-                try { await navigator.clipboard.writeText("# " + doc.title + "\n\n" + doc.body +
+                try { await navigator.clipboard.writeText(answerMarkdown(run, doc).trimEnd() +
                   (run.council ? "\n\nVersion " + doc.number + " · Both approved · " + fulfillmentLabel + " · Council · " + councilLabel(run.council) +
                   (Object.values(run.council.packets).some(p=>p.route==="manual") ? " · Manual exchange unverified":"") : "")); }
                 catch { label = "Copy failed"; }
@@ -419,21 +522,26 @@ export function PlanningView({ run, onExport, connected, council }: { council?:C
               <button type="button" class="btn btn-sm" onClick={onExport}>
                 {Icon.download({ size: 15 })} {historical ? "Export latest Markdown" : "Export Markdown"}
               </button>
+              {post && run.completedAt && !historical && <StartBuilding key={doc.revision} run={run} post={post} />}
               </div>
             </div>
             <div role="status" class={historical ? "revision-notice" : "sr-only"}>
               {historical && <p>Viewing version {doc.number}. Version {current?.number} is available. Feedback below applies to this version. Exports include the latest document and the full review history.</p>}
             </div>
-            <Markdown text={doc.body} />
-            <div class="doc-sections">
-              <Section title="Practical next steps" items={doc.nextSteps} />
-              <Section title="Assumptions" items={doc.assumptions} />
-              <Section title="Changes caused by review" items={doc.changes} empty="No review-driven changes in this revision." />
-              <Section
+            <Markdown text={supplied ? withoutTitle(doc.body, doc.title) : doc.body} />
+            <div class={supplied ? "doc-sections doc-sections-wide" : "doc-sections"}>
+              {doc.edits && doc.edits.length > 0 && <Edits edits={doc.edits} />}
+              {!supplied && <>
+                <Section title="Practical next steps" items={doc.nextSteps} />
+                <Section title="Assumptions" items={doc.assumptions.filter((line) => !decided.includes(line))} />
+                <Section title="Changes caused by review" items={doc.changes} empty="No review-driven changes in this revision." />
+              </>}
+              {handled.length > 0 && <Handled items={handled} />}
+              {!openIssues.length && <Section
                 title="Remaining questions and disagreements"
                 items={[...new Set([...doc.unresolved, ...(historical ? [] : p.issues)])]}
                 empty="None recorded."
-              />
+              />}
               {conditions.length ? (
                 <section class="doc-section">
                   <h3>Required conditions</h3>

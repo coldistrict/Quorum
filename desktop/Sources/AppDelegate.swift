@@ -222,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                   let title = message["title"] as? String, !main.isInFront else { return }
             notices.post(kind, title, run: message["runId"] as? String)
         case "pick-folder":
-            if let id = message["id"] as? Int { pickFolder(id) }
+            if let id = message["id"] as? Int { pickFolder(id, for: message["purpose"] as? String) }
         case "blocked":
             // The service ends itself. Its exit is expected from here on.
             service = nil
@@ -258,13 +258,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if let id = sender.representedObject as? String { beginSignIn(id) }
     }
 
-    private func pickFolder(_ id: Int) {
+    private func pickFolder(_ id: Int, for purpose: String?) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Choose"
-        panel.message = "Choose a project folder. Quorum only reads it."
+        switch purpose {
+        case "save": panel.message = "Choose where Quorum saves a copy of every finished answer."
+        case "build": panel.message = "Choose the folder to build in. Quorum adds the plan as one file."
+        default: panel.message = "Choose a project folder. Quorum only reads it."
+        }
         main.show()
         panel.beginSheetModal(for: main.window) { [weak self] response in
             let path: Any = response == .OK ? (panel.url?.path as Any? ?? NSNull()) : NSNull()

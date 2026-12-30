@@ -5,12 +5,17 @@ import {
   COUNCIL_ROUNDS,
   councilBudget,
   getPlanningLimits,
+  PLANNING_LENGTHS,
+  planningMinutes,
   MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
   PLANNING_FILE_BUDGET_BYTES,
   PLANNING_PROFILES,
+  type PlanningLength,
   type PlanningProfile,
+  type RunProjection,
 } from "@collab/contracts";
+import type { ComponentChildren } from "preact";
 import { Icon } from "./ui.tsx";
 
 export const reviewNames: Record<PlanningProfile, string> = {
@@ -19,11 +24,25 @@ export const reviewNames: Record<PlanningProfile, string> = {
   deep: "Deep review",
 };
 
+/** What kind of review this was, in a few words. */
+export function reviewKind(run: RunProjection): string {
+  if (run.goal?.document) return "Document review";
+  return reviewNames[run.goal?.planningProfile ?? "standard"] + (run.goal?.planningLength === "full" ? " · Full plan" : "");
+}
+
 type LimitField = "perProvider" | "combined" | "maxDurationMinutes";
 type CustomLimits = Partial<Record<LimitField, string>>;
 
-export function ReviewSettings({ projectKey }: { projectKey: string }) {
-  const [profile, setProfile] = useState<PlanningProfile>("standard");
+export function ReviewSettings({ projectKey, document, children }: {
+  projectKey: string;
+  /** How long the person's own document is, if that is what gets reviewed. It has one mode and no answer to size. */
+  document: PlanningLength | null;
+  /** Settings that belong to every review. */
+  children?: ComponentChildren;
+}) {
+  const [chosen, setProfile] = useState<PlanningProfile>("standard");
+  const [length, setLength] = useState<PlanningLength>("brief");
+  const profile = document ? "quick" : chosen;
   const [automatic, setAutomatic] = useState(true);
   const [effort, setEffort] = useState("high");
   // Preserve custom values when comparing modes, including blank fields.
@@ -33,7 +52,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
   const defaults = {
     perProvider: limits.perProvider,
     combined: limits.maxCalls,
-    maxDurationMinutes: limits.maxDurationMinutes,
+    maxDurationMinutes: planningMinutes(profile, document ?? length),
   };
   const value = (field: LimitField) => edits[profile]?.[field] ?? String(defaults[field]);
   const display = (field: LimitField) => value(field) || defaults[field];
@@ -50,7 +69,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
   );
   return (
     <>
-      <div class="review-mode">
+      {!document && <><div class="review-mode">
         <span>Review mode</span>
         <div role="radiogroup" aria-label="Review mode" aria-describedby="review-summary">
           {(["quick", "standard", "deep"] as const).map((mode) => (
@@ -68,6 +87,23 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
           {profile === "standard" && " If needed, you can request a final revision."}
         </small>
       </div>
+      <div class="review-mode">
+        <span>Answer length</span>
+        <div role="radiogroup" aria-label="Answer length" aria-describedby="length-summary">
+          {(["brief", "full"] as const).map((option) => (
+            <label key={option}>
+              <input type="radio" name="planningLength" value={option}
+                checked={option === length} onChange={() => setLength(option)} />
+              {option === "brief" ? "Brief" : "Full plan"}
+            </label>
+          ))}
+        </div>
+        <small id="length-summary">
+          {length === "full"
+            ? `Up to ${PLANNING_LENGTHS.full.toLocaleString()} words. It takes longer and uses more of your allowance, because every draft and review is longer too.`
+            : `Up to ${PLANNING_LENGTHS.brief} words.`}
+        </small>
+      </div></>}
       {profile === "deep" && (
         <div class="automatic-council">
           <label class="toggle-row">
@@ -97,6 +133,16 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
           </small>
         </div>
       )}
+      <div class="keep-going">
+        <label class="toggle-row">
+          <input type="checkbox" name="unattended" aria-describedby="unattended-summary" />
+          <span>Keep going without me</span>
+        </label>
+        <small id="unattended-summary">
+          Instead of asking you, the models decide and list what they decided. {appName} repeats a failed call once and keeps the
+          best result if it has to stop. Sign-in and billing problems still wait for you.
+        </small>
+      </div>
       <details class="advanced-settings">
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
@@ -107,8 +153,10 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
           </span>
         </summary>
         <p class="settings-intro">
-          Both models get the same files and conditions. The first pass takes at least {MIN_COMBINED_PLANNING_CALLS} calls.
-          Each extra challenge round takes two. A revision takes three, including both reviews. Corrections also count.
+          Both models get the same files and conditions. {document
+            ? "The first reviews take two calls. Changes take three more, including both checks. Corrections also count."
+            : <>The first pass takes at least {MIN_COMBINED_PLANNING_CALLS} calls.
+          Each extra challenge round takes two. A revision takes three, including both reviews. Corrections also count.</>}
         </p>
         <div class="settings-grid">
           <label class="settings-wide">
@@ -139,7 +187,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
               {numeric("maxDurationMinutes", 1, caps.maxDurationMinutes)}
             </label>
             <small class="settings-wide">
-              Both providers share the time limit across all calls. Blank fields use the defaults for {reviewNames[profile]}.
+              Both providers share the time limit across all calls. Blank fields use the defaults for {document ? "a document review" : reviewNames[profile]}.
               Changing limits alone does not add challenge rounds.
             </small>
           </div>
@@ -149,6 +197,7 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
               <small>By default, each stage is filed in the Codex project and archived after the call. Open any saved session from Activity. Desktop sidebar grouping can differ.</small>
             </span>
           </label>
+          {children}
         </div>
       </details>
     </>

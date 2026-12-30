@@ -211,6 +211,19 @@ final class MainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         return nil
     }
 
+    /// A page has no file chooser of its own. It reads the file it is given.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.message = "Choose a text file. Quorum reads it and leaves it unchanged."
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
     private func offerExternal(_ url: URL) {
         guard url.scheme == "https" || url.scheme == "http",
               url.host != "127.0.0.1", url.host != "localhost" else { return }

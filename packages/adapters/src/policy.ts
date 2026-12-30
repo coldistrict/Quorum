@@ -163,7 +163,7 @@ export function evaluateCodexPreflight(input: CodexPreflightInput): PreflightRes
   const trace: string[] = [];
   trace.push("1:pins");
   if (!input.versionMatches || !input.schemaMatches) {
-    return block("codex", trace, "codex.pin_drift", "The installed Codex does not match the version this app supports, so new reviews are blocked. Saved history stays available. A compatible app update is needed.", null);
+    return block("codex", trace, "codex.pin_drift", "The installed Codex has changed in a way this app has not been tested with, so new reviews are blocked. Saved history stays available. A compatible app update is needed.", null);
   }
   trace.push("2:environment");
   if (input.forbiddenEnvironment.length || input.effectiveProviderOverride) {

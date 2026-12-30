@@ -20,6 +20,23 @@ export type PlanningProfile = keyof typeof PLANNING_PROFILES;
 export function getPlanningLimits(profile: PlanningProfile = 'standard') {
   return PLANNING_PROFILES[profile];
 }
+
+/** The most words an answer's body may have. */
+export const PLANNING_LENGTHS = { brief: 900, full: 4_000 } as const;
+export type PlanningLength = keyof typeof PLANNING_LENGTHS;
+
+/** Default minutes of provider work. A long answer takes longer to write and to check. */
+export function planningMinutes(profile: PlanningProfile = 'standard', length: PlanningLength = 'brief'): number {
+  const { maxDurationMinutes } = PLANNING_PROFILES[profile];
+  if (length === 'brief' || profile === 'deep') return maxDurationMinutes;
+  return profile === 'quick' ? 25 : 35;
+}
+/** A long document takes as long to check as a long answer does to write. */
+export const lengthOf = (text: string): PlanningLength => text.trim().split(/\s+/).length > PLANNING_LENGTHS.brief ? 'full' : 'brief';
+/** Starts an assumption a model made because it could not ask the person. */
+export const DECIDED_FOR_YOU = 'Decided for you:';
+/** Added each time the person allows more time after the limit was reached. */
+export const MORE_TIME_MINUTES = 10;
 export type ProviderRole = (typeof PROVIDER_ROLES)[number];
 export type Actor = ProviderRole | "user" | "coordinator" | "system";
 
@@ -209,6 +226,12 @@ export interface GoalPacket {
   /** Immutable selections for this planning run, including after restart. */
   planningModels?: PlanningModels;
   planningProfile?: PlanningProfile;
+  /** Absent means brief, which every review was before 2026-12-29. */
+  planningLength?: PlanningLength;
+  /** The person's own document, reviewed as written instead of drafting an answer. */
+  document?: SuppliedDocument;
+  /** The review decides instead of waiting for the person where it safely can. */
+  unattended?: boolean;
   id: string;
   runId: string;
   goal: string;
@@ -254,6 +277,27 @@ export interface GoalPacket {
     combined?: number;
   };
 }
+
+/** Composer choices that carry over to the next review. Being left alone with one is chosen each time. */
+export const REMEMBERED_CHOICES = [
+  "planningProfile", "planningLength", "codexModel", "codexEffort", "claudeModel", "claudeEffort",
+] as const;
+export interface Preferences {
+  /** Where a copy of every finished answer goes. Absent means nowhere. */
+  saveFolder?: string;
+  choices?: Record<string, string | boolean>;
+}
+/** Why a folder is asked for, so its chooser can say what will happen to it. */
+export type FolderPurpose = "project" | "save" | "build";
+/** Apps that can carry out a finished plan. Terminal is last: its links work only once Claude Code has been used there. */
+export const BUILD_APPS = { "claude-desktop": "Claude Desktop", codex: "Codex", "claude-code": "Claude Code in Terminal" } as const;
+export type BuildApp = keyof typeof BUILD_APPS;
+
+export interface SuppliedDocument {
+  name: string;
+  text: string;
+}
+export const MAX_DOCUMENT_CHARACTERS = 100_000;
 
 export interface PublicPacket {
   id: string;
@@ -357,6 +401,7 @@ export type KernelEventType =
   | "planning_context"
   | "planning_step"
   | "debate_finished"
+  | "document_supplied"
   | "document_posted"
   | "document_reviewed"
   | "planning_finished"
@@ -449,6 +494,8 @@ export interface RunProjection {
   queued?: boolean;
   /** Sent while a review paused for memory will continue by itself. Never stored. */
   waitingForMemory?: boolean;
+  /** Sent once a copy of the answer is in the person's folder, or could not be put there. Never stored. */
+  savedAnswer?: { path: string } | { error: string };
   /** Set on a finished review sent without its text. See `outlineRun`. */
   outline?: true;
   council?: import("./council.ts").CouncilProjection;
@@ -575,6 +622,9 @@ export interface PlanningObjection {
   issue: string;
   correction: string;
   evidenceIds: string[];
+  /** In a review of the person's own document: the passage it is about, or what is absent. */
+  quote?: string;
+  missing?: string;
 }
 export interface PlanningReview {
   contextVersion?: number;
@@ -596,11 +646,20 @@ export interface PlanningDocument {
   changes: string[];
   unresolved: string[];
 }
+/** One replacement in the person's own document. Everything outside it stays as it was. */
+export interface DocumentEdit {
+  find: string;
+  replace: string;
+  reason: string;
+}
 export interface DocumentRevision extends PlanningDocument {
   schemaVersion: 1;
   number: number;
   revision: string;
-  author: ProviderRole;
+  /** "owner" is the person, whose document came first. */
+  author: ProviderRole | "owner";
+  /** How this version was made from the one before it. Only in a review of the person's document. */
+  edits?: DocumentEdit[];
   createdAt: string;
 }
 export interface PlanningAttempt {
@@ -636,6 +695,10 @@ export interface PlanningProjection {
   extensionFocus: string | null;
   debateStop?: string;
   revisionStop?: string;
+  /** Calls an unattended review has already repeated once by itself. */
+  autoRetries?: string[];
+  /** Minutes the person added after the time limit was reached. */
+  extraMinutes?: number;
   status: "working" | "ready" | "partial";
   agreement: "pending" | "agreed" | "disagreed";
   fulfillment: "pending" | "met" | "unmet";
@@ -662,6 +725,88 @@ export function reviewsForDocument(planning: PlanningProjection, doc: DocumentRe
   return reviews.filter(review => (review.contextVersion ?? 0) === version);
 }
 
+export interface HandledObjection {
+  id: string;
+  /** Absent when the review that raised it is not part of this projection. */
+  raisedBy?: ProviderRole;
+  issue?: string;
+  disposition: PlanningDocument["dispositions"][number]["disposition"];
+  reason: string;
+}
+export const DISPOSITION_LABEL = { addressed: "Fixed", retained: "Kept as it was", withdrawn: "Withdrawn" } as const;
+
+/** What was objected to on the way to the current document, and what its author did about it. */
+export function handledObjections(planning: PlanningProjection): HandledObjection[] {
+  const raised = new Map<string, { raisedBy: ProviderRole; issue: string }>();
+  for (const step of planning.steps) {
+    if (step.phase !== "cross_review") continue;
+    for (const o of (step.output as { objections?: PlanningObjection[] })?.objections ?? []) {
+      raised.set(o.id, { raisedBy: step.role, issue: o.issue });
+    }
+  }
+  for (const review of planning.reviews) {
+    for (const o of review.objections) raised.set(o.id, { raisedBy: review.reviewer, issue: o.issue });
+  }
+  const handled = new Map<string, HandledObjection>();
+  // A writer who changes nothing leaves its reasons in the step alone.
+  const written = planning.steps.filter(step => step.phase === "revision").map(step => step.output as PlanningDocument);
+  for (const document of [...written, ...planning.documents]) {
+    for (const { objectionId, disposition, reason } of document?.dispositions ?? []) {
+      handled.set(objectionId, { id: objectionId, ...raised.get(objectionId), disposition, reason });
+    }
+  }
+  return [...handled.values()];
+}
+
+/**
+ * The answer with everything its reader has to know before acting on it. Used
+ * wherever an answer leaves the app: copied, saved to a folder or handed on.
+ */
+export function answerMarkdown(run: RunProjection, version?: DocumentRevision): string {
+  const planning = effectivePlanning(run);
+  const doc = version ?? planning?.documents.at(-1);
+  if (!planning || !doc) return "";
+  const current = doc.number === planning.documents.at(-1)?.number;
+  const reviews = reviewsForDocument(planning, doc);
+  const conditions = assessConditions(run.goal?.completionEvidence ?? [], doc, reviews, !current || Boolean(run.completedAt));
+  const section = (title: string, items: string[]) =>
+    items.length ? [`## ${title}`, items.map(item => `- ${item}`).join("\n")] : [];
+  // The person's own document already has its title.
+  const title = run.goal?.document ? [] : [`# ${doc.title}`];
+  return [
+    ...title, doc.body,
+    ...section("Next steps", doc.nextSteps),
+    ...section("Assumptions", doc.assumptions),
+    ...section("Open questions and disagreements", [...new Set([...doc.unresolved, ...(current ? planning.issues : [])])]),
+    ...section("Required conditions not met", conditions.filter(c => c.status !== "met").map(c => `${c.condition}: ${c.reason}`)),
+    ...(current && planning.status === "ready" ? []
+      : [`_${current ? run.completedAt ? "Partial result. Not approved by both reviewers." : "Draft still under review." : `Version ${doc.number}, not the latest.`}_`]),
+  ].join("\n\n") + "\n";
+}
+
+/** What a plan still leaves open. Someone about to build it should know. */
+export function openIssues(run: RunProjection): string[] {
+  const planning = effectivePlanning(run);
+  const doc = planning?.documents.at(-1);
+  if (!planning || !doc) return [];
+  const conditions = assessConditions(run.goal?.completionEvidence ?? [], doc, reviewsForDocument(planning, doc), true);
+  return [...new Set([
+    ...doc.unresolved, ...planning.issues,
+    ...conditions.filter(c => c.status !== "met").map(c => `Required condition is unmet or unconfirmed: ${c.condition}`),
+  ])];
+}
+
+/** Filled in for the person to read and send. The plan itself stays in its file. */
+export function buildPrompt(run: RunProjection, file: string): string {
+  const open = openIssues(run).length;
+  return [
+    `Read the plan in "${file}" in this folder, then carry it out.`,
+    "First compare it with what is already here, and tell me about anything that does not fit before you change any files.",
+    ...(effectivePlanning(run)?.status === "ready" ? [] : ["The plan was not approved by both of its reviewers."]),
+    ...(open ? [`It lists ${open} open ${open === 1 ? "point" : "points"}. Ask me about ${open === 1 ? "it" : "them"} before you start.`] : []),
+  ].join(" ");
+}
+
 /** One decision per required condition, shared by readiness, display and export. */
 export function assessConditions(
   required: string[],
@@ -673,8 +818,10 @@ export function assessConditions(
   const pending = !finished && reviewers.some(review => !review);
   return required.map(condition => {
     const author = doc?.conditions.find(entry => entry.condition === condition);
+    // The person's own document makes no claim about itself, so only the reviews count.
+    const supplied = doc?.author === "owner" || doc?.edits !== undefined;
     const assessments = [
-      { source: "Document", entry: author },
+      ...(supplied ? [] : [{ source: "Document", entry: author }]),
       ...reviewers.map((review, i) => ({
         source: PROVIDER_ROLES[i] === "codex" ? "Codex" : "Claude",
         entry: review?.conditions.find(entry => entry.condition === condition),
@@ -685,10 +832,11 @@ export function assessConditions(
     const status = unmet ? "unmet" : !issue ? "met" : pending ? "pending" : "unconfirmed";
     const reason = status === "pending" ? "Waiting for both reviews to finish."
       : issue ? `${issue.source} — ${issue.entry?.reason || "No assessment returned."}`
-      : author?.reason ?? "";
+      : (author ?? assessments[0]?.entry)?.reason ?? "";
     return { condition, status, reason };
   });
 }
 
+import { effectivePlanning } from "./council.ts";
 export * from "./council.ts";
 export * from "./outline.ts";

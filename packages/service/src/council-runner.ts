@@ -1,4 +1,5 @@
 import {
+  DECIDED_FOR_YOU,
   GEMINI_GATES,
   PROVIDER_ROLES,
   askedFindings,
@@ -106,6 +107,12 @@ function primaryRequest(run: RunProjection, attempt: CouncilAttempt, signal: Abo
       : confirming
         ? "Independently verify the exact document and public rows. Copy document.revision and responseDigest. Set confirmed true only if you endorse all rows and approve the document against every requirement. Otherwise set confirmed false. Use disagreement for a refusal. Do not ask for input."
         : `Independently accept, reject or leave unresolved each ${finding}. Set reaffirm true only if you explicitly reaffirm the ${c.earlier ? "current" : "original"} answer and all requirements. Consider each suggested correction on its merits.`,
+    // The person was away, and the page lists these choices for them to check.
+    ...(reconcile && common.answer!.assumptions.some((line) => line.startsWith(DECIDED_FOR_YOU))
+      ? [
+          `Some assumptions start with "${DECIDED_FOR_YOU}". They are choices made for a person who was away. In a changed document keep each of them, starting with exactly those words, and update it if a correction changes the choice.`
+        ]
+      : []),
     ...(c.earlier
       ? [
           "These findings are still open after an earlier round. followUp is the critic's reason and earlierRounds what was decided before. Do not repeat a correction that was found insufficient. Fix the cause, or reject the finding with a reason that answers followUp. You may end in disagreement. Do not agree only to end the discussion."

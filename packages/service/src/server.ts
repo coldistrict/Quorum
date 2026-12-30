@@ -1,7 +1,8 @@
 import { antigravity } from "@collab/adapters";
-import { effectivePlanning, outlineRun, type CriticPort } from "@collab/contracts";
+import { answerMarkdown, BUILD_APPS, buildPrompt, effectivePlanning, outlineRun, type BuildApp, type CriticPort, type FolderPurpose } from "@collab/contracts";
 import { councilId, fields } from "@collab/kernel";
-import { openDesktopStep } from "./desktop.ts";
+import { chosenFolder, fileTitle, PreferenceStore, writeAnswer } from "./answers.ts";
+import { buildLink, openDesktopStep, openLink, revealInFinder } from "./desktop.ts";
 import { CodexAppServerClient, codexBinary as installedCodex } from "@collab/adapters";
 import {
   createReadStream,
@@ -17,7 +18,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { ReviewSlot } from "./review-slot.ts";
 import { MemoryHold, type MemoryHoldTiming } from "./memory-hold.ts";
 import { createHash } from "node:crypto";
-import { dirname, extname, join, normalize } from "node:path";
+import { basename, dirname, extname, join, normalize } from "node:path";
 import { URL } from "node:url";
 import type {
   AgentActivityEntry,
@@ -90,7 +91,12 @@ export interface CollabServerOptions {
    * Opens the host's native project/workspace folder chooser. Tests can
    * provide a deterministic implementation without opening desktop UI.
    */
-  directoryPicker?: () => Promise<string | null>;
+  directoryPicker?: (purpose: FolderPurpose) => Promise<string | null>;
+  /** Where preferences are kept. Beside the history unless the app says otherwise. */
+  preferencesFile?: string;
+  /** Replaced by tests and simulated verification, which must not open other apps. */
+  openLink?: (url: string) => Promise<void>;
+  reveal?: (path: string) => Promise<void>;
   /**
    * Enables the deterministic `fixture` parameter on the retry-preflight
    * route. Off by default: the shipped API must not accept fabricated
@@ -215,8 +221,11 @@ export function createCollabServer(options: CollabServerOptions) {
     // The token must still validate against this database's own session table.
     return cookies[sessionCookieName] ?? (options.desktop ? undefined : cookies.collab_session);
   }
-  const directoryPicker = options.directoryPicker ?? pickNativeDirectory;
+  const directoryPicker = options.directoryPicker ?? ((purpose: FolderPurpose) => pickNativeDirectory(process.platform, purpose));
   let directoryPickerActive = false;
+  const preferences = new PreferenceStore(options.preferencesFile ??
+    (options.stateFile === ":memory:" ? null : join(dirname(options.stateFile), "preferences.json")));
+  const exportFolder = (runId: string) => join(dirname(options.stateFile), "exports", runId.replaceAll(/[^A-Za-z0-9_-]/g, "_"));
   const feed = new EventFeed((runId) => store.projection(runId).goal ? projectionForView(runId) : null);
   /** Finished reviews no longer change, so what a list shows of them is kept. */
   const outlines = new Map<string, { seq: number; json: string }>();
@@ -316,6 +325,22 @@ export function createCollabServer(options: CollabServerOptions) {
     const id = slot?.current;
     return Boolean(id && !memory.has(id) && isWorking(store.projection(id)));
   };
+  const changed = new Set<string>();
+  /** Reviews that were seen unfinished, so that opening an old history saves nothing. */
+  const unfinished = new Set<string>();
+  const unsaved = new Map<string, string>();
+  function saveAnswer(id: string): void {
+    const run = store.projection(id);
+    if (!run.completedAt || !unfinished.delete(id) || !preferences.get().saveFolder || !["completed_consensus", "completed_disagreement"].includes(run.state)) return;
+    try {
+      if (!preferences.saveAnswer(run)) return;
+      unsaved.delete(id);
+    } catch (error) {
+      unsaved.set(id, error instanceof Error ? error.message.split(":")[0]! : "ANSWER_NOT_SAVED");
+    }
+    outlines.delete(id);
+    feed.changedReview(id);
+  }
   const reviewsToNote = new Set<string>();
   const noted = new Map<string, string>();
   let noting = false;
@@ -324,6 +349,7 @@ export function createCollabServer(options: CollabServerOptions) {
    * Counts settle once the current step has run to its end, so look just after.
    */
   function noteChange(runId?: string): void {
+    if (runId) changed.add(runId);
     if (runId && worked.has(runId)) reviewsToNote.add(runId);
     if (noting || closing) return;
     noting = true;
@@ -337,6 +363,9 @@ export function createCollabServer(options: CollabServerOptions) {
         options.onActivity?.(active, busy);
       }
       monitor.wake();
+      const finished = [...changed];
+      changed.clear();
+      for (const id of finished) saveAnswer(id);
       const runs = [...reviewsToNote];
       reviewsToNote.clear();
       for (const id of runs) noteReview(id);
@@ -396,10 +425,17 @@ export function createCollabServer(options: CollabServerOptions) {
 
   function publish(runId: string): void {
     // A Council can wait for its turn before it has any events of its own.
-    if (!store.projection(runId).goal) return;
+    const run = store.projection(runId);
+    if (!run.goal) return;
+    if (!run.completedAt) unfinished.add(runId);
     outlines.delete(runId);
     feed.changedReview(runId);
     noteChange(runId);
+  }
+
+  function savedAnswer(runId: string): Pick<RunProjection, "savedAnswer"> {
+    const [path, error] = [preferences.savedPath(runId), unsaved.get(runId)];
+    return error ? { savedAnswer: { error } } : path ? { savedAnswer: { path } } : {};
   }
 
   function projectionForView(runId: string) {
@@ -409,6 +445,7 @@ export function createCollabServer(options: CollabServerOptions) {
       ...(projection.council ? {planning:effectivePlanning(projection)} : {}),
       ...(slot?.waiting(runId) ? { queued: true } : {}),
       ...(memory.has(runId) ? { waitingForMemory: true } : {}),
+      ...savedAnswer(runId),
       overhead: composeOverheadView(projection, store.usageRecords(runId)),
     };
   }
@@ -577,6 +614,38 @@ export function createCollabServer(options: CollabServerOptions) {
           return json(response, 200, saved);
         }
       }
+      if (url.pathname === "/api/preferences" && ["GET", "POST"].includes(request.method ?? "")) {
+        sessionFor(request, request.method === "POST");
+        json(response, 200, request.method === "POST" ? preferences.change(await readBody(request)) : preferences.get());
+        return;
+      }
+      const revealMatch = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)\/reveal$/);
+      if (request.method === "POST" && revealMatch) {
+        sessionFor(request, true);
+        // The page names one of the two files this service made, never a path.
+        const { what } = await readBody(request);
+        const path = what === "saved" ? preferences.savedPath(revealMatch[1]!) : exportFolder(revealMatch[1]!);
+        if (!path || !existsSync(path)) throw new Error("FILE_MOVED");
+        await (options.reveal ?? revealInFinder)(path);
+        json(response, 200, { shown: true });
+        return;
+      }
+      const buildMatch = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)\/build$/);
+      if (request.method === "POST" && buildMatch) {
+        sessionFor(request, true);
+        const { app, folder } = await readBody(request);
+        if (typeof app !== "string" || !Object.hasOwn(BUILD_APPS, app)) throw new Error("INVALID_BUILD_APP");
+        const run = store.projection(buildMatch[1]!);
+        const text = run.completedAt ? answerMarkdown(run) : "";
+        if (!text) throw new Error("PLAN_NOT_FINISHED");
+        const root = chosenFolder(folder);
+        const title = effectivePlanning(run)!.documents.at(-1)!.title;
+        const path = writeAnswer(root, `Plan - ${fileTitle(title)}`, text);
+        const prompt = buildPrompt(run, basename(path));
+        const opened = await (options.openLink ?? openLink)(buildLink(app as BuildApp, root, prompt)).then(() => true, () => false);
+        json(response, 200, { path, prompt, opened });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/system") {
         sessionFor(request);
         json(response, 200, systemState());
@@ -587,7 +656,8 @@ export function createCollabServer(options: CollabServerOptions) {
         if (directoryPickerActive) throw new Error("DIRECTORY_PICKER_BUSY");
         directoryPickerActive = true;
         try {
-          const selected = await directoryPicker();
+          const { purpose } = await readBody(request);
+          const selected = await directoryPicker(purpose === "save" || purpose === "build" ? purpose : "project");
           if (selected === null) {
             json(response, 200, { canceled: true });
             return;
@@ -721,11 +791,7 @@ export function createCollabServer(options: CollabServerOptions) {
           json(response, 404, { error: "RUN_NOT_FOUND" });
           return;
         }
-        const destination = join(
-          dirname(options.stateFile),
-          "exports",
-          runId.replaceAll(/[^A-Za-z0-9_-]/g, "_"),
-        );
+        const destination = exportFolder(runId);
         const advisorEnabled =
           store.projection(runId).goal?.advisor?.enabled === true;
         const exported = exportRun(store, runId, destination, {

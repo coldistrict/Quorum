@@ -30,6 +30,10 @@ export const PHASE_NAME: Record<string, string> = {
   revision: "Revision",
 };
 
+/** The steps of a review of the person's own document. */
+export const suppliedLabel = (review: boolean, version: number) =>
+  !review ? "Suggested changes" : version > 1 ? "Check of the changes" : "First review";
+
 function challengeRound(key: string) {
   return Number(key.match(/(?:^|\|)cross:(?:codex|claude):(\d+)$/)?.[1] ?? 1);
 }
@@ -104,7 +108,8 @@ export function planningStages(run: RunProjection): { stages: Stage[]; running: 
     stages.push({ key, label, items: entries, status });
   };
 
-  push("proposal", "Independent drafts", "proposal", ROLES.map((role) => [role, `proposal:${role}`]),
+  const supplied = Boolean(run.goal?.document);
+  if (!supplied) push("proposal", "Independent drafts", "proposal", ROLES.map((role) => [role, `proposal:${role}`]),
     "is writing an independent draft", "are writing independent drafts");
 
   const deep = run.goal?.planningProfile === "deep";
@@ -114,7 +119,7 @@ export function planningStages(run: RunProjection): { stages: Stage[]; running: 
     getPlanningLimits(run.goal?.planningProfile).maxRounds - previous,
     Math.max(1, ...activeRounds, ...Array.from(done, challengeRound)),
   );
-  for (let round = 1; round <= rounds; round++) {
+  for (let round = 1; !supplied && round <= rounds; round++) {
     const suffix = round > 1 ? `:${round}` : "";
     const label = deep ? `Challenge round ${previous + round}` : PHASE_NAME.cross_review!;
     const where = deep ? ` in ${label.toLowerCase()}` : "";
@@ -124,19 +129,22 @@ export function planningStages(run: RunProjection): { stages: Stage[]; running: 
   }
 
   const documents = p.documents;
-  const author = documents[0]?.author ?? ROLES.find((role) => activity(role) === "synthesis") ?? "codex";
-  push("synthesis", PHASE_NAME.synthesis!, "synthesis", [[author, "document:1"]], "is combining the drafts");
+  const writer = (n: number) => { const by = documents[n - 1]?.author; return by === "owner" ? undefined : by; };
+  const author = writer(1) ?? ROLES.find((role) => activity(role) === "synthesis") ?? "codex";
+  if (!supplied) push("synthesis", PHASE_NAME.synthesis!, "synthesis", [[author, "document:1"]], "is combining the drafts");
   // A revision is posted only when it is finished, so the next one shows as
   // soon as its author starts on it.
   const revising = documents.length ? [...waiting].find((role) => activity(role) === "revision") : undefined;
   const count = Math.max(documents.length, 1) + (revising ? 1 : 0);
   for (let n = 1; n <= count; n++) {
     if (n > 1) {
-      push(`revision:${n}`, `${PHASE_NAME.revision} · v${n}`, "revision",
-        [[documents[n - 1]?.author ?? revising ?? author, `document:${n}`]], `is preparing version ${n}`);
+      push(`revision:${n}`, supplied ? suppliedLabel(false, n) : `${PHASE_NAME.revision} · v${n}`, "revision",
+        [[writer(n) ?? revising ?? author, `document:${n}`]], supplied ? "is changing what the reviews objected to" : `is preparing version ${n}`);
     }
-    push(`review:${n}`, count > 1 ? `${PHASE_NAME.review} · v${n}` : PHASE_NAME.review!, "review",
-      ROLES.map((role) => [role, `review:${n}:${role}`]), `is reviewing version ${n}`);
+    const label = supplied ? suppliedLabel(true, n)
+      : count > 1 ? `${PHASE_NAME.review} · v${n}` : PHASE_NAME.review!;
+    push(`review:${n}`, label, "review", ROLES.map((role) => [role, `review:${n}:${role}`]),
+      supplied ? n > 1 ? "is checking the changes" : "is reviewing your document" : `is reviewing version ${n}`);
   }
   for (const role of [...waiting]) start(role, "Working", "is working");
 

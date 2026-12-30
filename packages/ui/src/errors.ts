@@ -1,4 +1,4 @@
-import { MIN_COMBINED_PLANNING_CALLS, MIN_PLANNING_CALLS_PER_PROVIDER, PLANNING_FILE_BUDGET_BYTES, PLANNING_PROFILES } from "@collab/contracts";
+import { MAX_DOCUMENT_CHARACTERS, MIN_COMBINED_PLANNING_CALLS, MIN_PLANNING_CALLS_PER_PROVIDER, PLANNING_FILE_BUDGET_BYTES, PLANNING_PROFILES } from "@collab/contracts";
 import { desktop } from "./desktop.ts";
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -30,6 +30,22 @@ const ERROR_MESSAGES: Record<string, string> = {
     "This action needs the details field filled in before it can be applied.",
   ACTION_CARD_NOT_FOUND: "This card is no longer active. It may already have been decided.",
   ACTION_RUN_MISMATCH: "This card belongs to a different collaboration run.",
+  INVALID_PLANNING_LENGTH: "Choose a brief answer or a full plan.",
+  INVALID_DOCUMENT: "Paste your document or choose a text file.",
+  INVALID_DOCUMENT_REVIEW: "A document review has one mode of its own. Start again with “A document I have”.",
+  DOCUMENT_EMPTY: "Paste your document or choose a text file. It is empty now.",
+  DOCUMENT_NOT_TEXT: "This is not plain text. Copy the text out of your document and paste it instead.",
+  DOCUMENT_TOO_LONG: `This document is too long. It can have up to ${MAX_DOCUMENT_CHARACTERS.toLocaleString()} characters.`,
+  FOLDER_MUST_BE_ABSOLUTE: "Enter the full folder path, or choose the folder.",
+  FOLDER_NAME_UNSUPPORTED: "The folder’s path has characters that other apps cannot open. Choose another folder.",
+  FOLDER_UNAVAILABLE: "This folder has moved or is unavailable. Choose another one.",
+  FILE_MOVED: "The file is no longer where it was saved.",
+  ANSWER_FILE_EXISTS: "The folder already has too many files with this name. Choose another folder.",
+  EACCES: "This folder does not allow new files. Choose another one.",
+  EPERM: "This folder does not allow new files. Choose another one.",
+  EROFS: "This folder does not allow new files. Choose another one.",
+  ENOSPC: "The disk is full. Free some space, then try again.",
+  PLAN_NOT_FINISHED: "This review has no finished plan yet.",
   RUN_NOT_FOUND: "The collaboration run could not be found.",
   RUN_ALREADY_TERMINAL: "The collaboration has already ended.",
 };

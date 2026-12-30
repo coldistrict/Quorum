@@ -23,7 +23,37 @@ export async function fileHash(path: string): Promise<string> {
   return digest.digest('hex');
 }
 function canonical(x: any): any { return Array.isArray(x) ? x.map(canonical) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canonical(x[k])])) : x; }
-export interface RuntimeObservation { versionMatches: boolean; schemaMatches: boolean; sdkMatches: boolean; version: string; schemaHash?: string; sdkVersion?: string; trace: string[] }
+const releaseOf = (version: string) => version.match(/^codex-cli (\d+)\.(\d+)\.(\d+)(?:-[a-z]+(?:\.\d+)*)?$/)?.slice(1).map(Number);
+/**
+ * Whether a Codex newer than the tested one may be used. ChatGPT updates it by
+ * itself, often without changing how it is driven. Only an update that speaks
+ * exactly the tested interface counts, stable and experimental alike, and only
+ * if it turns nothing on that reviews do not know to turn off. Sign-in, billing,
+ * models and settings are still checked before every call.
+ */
+export function acceptsCodexUpdate(version: string, tested: string, found: { interfaceUnchanged: boolean; signed: boolean; newFeatures: string[] }): boolean {
+  const [next, known] = [releaseOf(version), releaseOf(tested)];
+  if (!next || !known || !found.interfaceUnchanged || !found.signed || found.newFeatures.length) return false;
+  const at = next.findIndex((part, i) => part !== known[i]);
+  return at < 0 || next[at]! > known[at]!;
+}
+/** Features `codex features list` shows as on that the tested version did not have on. */
+export function unknownFeatures(listing: string, known: readonly string[]): string[] {
+  const rows = listing.split('\n').map(line => line.trim().split(/\s{2,}/)).filter(row => row.length === 3);
+  // An unreadable list is no proof that nothing is new.
+  if (!rows.length) return ['unreadable feature list'];
+  return rows.filter(([name, stage, on]) => on === 'true' && stage !== 'removed' && !known.includes(name!)).map(([name]) => name!);
+}
+/** Only asked about a version that is not the tested one. */
+async function inspectCodexUpdate(binary: string) {
+  const signer = `-R=anchor apple generic and certificate leaf[subject.OU] = "${pins.codex.teamIdentifier}"`;
+  const [signed, listing] = await Promise.all([
+    runFile('/usr/bin/codesign', ['--verify', '--strict', signer, binary], { timeout: 30000 }).then(() => true, () => false),
+    runFile(binary, ['features', 'list'], { timeout: 10000 }).then(result => result.stdout, () => ''),
+  ]);
+  return { signed, newFeatures: unknownFeatures(listing, pins.codex.enabledFeatures) };
+}
+export interface RuntimeObservation { /** A newer version than the tested one, accepted because its interface is identical. */ untested?: string; versionMatches: boolean; schemaMatches: boolean; sdkMatches: boolean; version: string; schemaHash?: string; sdkVersion?: string; trace: string[] }
 const cache = new Map<string, RuntimeObservation>();
 export function checkCodexContract(schema: any): string[] {
   const d = schema.definitions;
@@ -63,7 +93,11 @@ export async function observeRuntime(provider: 'codex' | 'claude', binary: strin
         if (!checkProjectContract(projects) || hash(JSON.stringify(canonical(projects))) !== pins.codex.experimentalSchemaCanonicalSha256) {
           missing.push('experimental project API');
         }
-        result = { version, schemaHash, versionMatches: version === pins.codex.version, schemaMatches: !missing.length && schemaHash === pins.codex.combinedSchemaCanonicalSha256, sdkMatches: true, trace: [`installed ${version}`, `schema SHA-256 ${schemaHash}`, ...missing.map(m => `missing contract: ${m}`)] };
+        const schemaMatches = !missing.length && schemaHash === pins.codex.combinedSchemaCanonicalSha256;
+        const tested = version === pins.codex.version;
+        const update = !tested && schemaMatches ? await inspectCodexUpdate(binary) : null;
+        const accepted = Boolean(update && acceptsCodexUpdate(version, pins.codex.version, { interfaceUnchanged: schemaMatches, ...update }));
+        result = { version, schemaHash, ...(accepted ? { untested: version } : {}), versionMatches: tested || accepted, schemaMatches, sdkMatches: true, trace: [`installed ${version}`, ...(accepted ? [`differs from the tested ${pins.codex.version}; signed by OpenAI, with the same interface and no new features`] : update ? [`not accepted as an update: ${update.signed ? '' : 'signature not confirmed; '}new features: ${update.newFeatures.join(', ') || 'none'}`] : []), `schema SHA-256 ${schemaHash}`, ...missing.map(m => `missing contract: ${m}`)] };
       } finally { await rm(dir, { recursive: true, force: true }); }
     } else {
       const sdk = await readClaudeSdkManifest();

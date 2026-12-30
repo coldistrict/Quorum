@@ -44,9 +44,16 @@ Use an **Apple silicon Mac** with macOS 14 or later, Xcode Command Line Tools, N
 
 **Duet** is the browser version. After the first step, run `npm start -- --open --subscription-only`. Quit one app before opening the same history in the other. [Setup, compatibility and verification](docs/setup.md)
 
+## Beyond a question
+
+- **Review a document you have.** Choose **A document I have** and paste it or open a text file. Both models check it. If they object, Codex suggests exact changes, both check those and your own version stays in the list.
+- **Ask for a full plan.** Under **Review settings**, **Full plan** raises the limit from 900 to 4,000 words and allows more time.
+- **Leave it running.** With **Keep going without me**, the models choose a sensible assumption instead of stopping to ask, and the answer lists each one. Money, sign-in and allowance problems still wait for you.
+- **Start building.** Quorum saves the finished plan in a project folder and opens Claude Code, Claude Desktop or Codex with an instruction to follow it. You review the instruction and send it yourself.
+
 ## Stay in control
 
-- **Inspect** individual replies in **Call history**, compare document versions or export Markdown. **Continue in project** starts a follow-up with optional context.
+- **Inspect** individual replies in **Call history**, compare document versions and see how each objection was handled. **Copy** or export the answer, or choose a folder where every finished answer is saved. **Continue in project** starts a follow-up with optional context.
 - **Interrupt** a review with **Cancel** to end it. Closing the window keeps work running. Quitting during a review asks for confirmation.
 - **Recover** interrupted work from **Needs attention**. Use **Retry collaboration** or **Resume saved work** when offered. Reopening history sends nothing. An interrupted call can still count against your budget.
 
@@ -54,7 +61,7 @@ Use an **Apple silicon Mac** with macOS 14 or later, Xcode Command Line Tools, N
 
 Quorum stores history on your Mac. A fresh clone has no access to another user’s reviews or logins. Live reviews send the brief, clarifications and shared context to the providers. Choosing a folder can include its top-level listing and README alongside selected files. Automatic Council omits attachments and private debate, but the approved text can quote them. Keep secrets out of briefs, source material and shared exports.
 
-Quorum uses subscription allowance and blocks unsupported billing routes. A first pass takes seven calls. Revisions and Council use more. The planning workflow reads snapshots. It makes no edits to your project. [Review budgets, storage and recovery](docs/reviews.md)
+Quorum uses subscription allowance and blocks unsupported billing routes. A first pass takes seven calls. Revisions and Council use more. The planning workflow reads snapshots. It makes no edits to your project. Only **Start building** writes there, and only the plan file, when you ask for it. [Review budgets, storage and recovery](docs/reviews.md)
 
 ## Verify without live reviews
 

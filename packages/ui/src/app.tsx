@@ -5,11 +5,12 @@ import { BriefHeader, Guide, HowItWorks } from "./brief.tsx";
 import { ActivityRail } from "./activity.tsx";
 import { appName, desktop } from "./desktop.ts";
 import { read, useConnection } from "./connection.ts";
+import { openingWords } from "./document-field.tsx";
 import { DraftKeeper } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, humanize, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { COUNCIL_ROUNDS, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { COUNCIL_ROUNDS, REMEMBERED_CHOICES, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type Preferences, type ProviderRole, type RunProjection } from "@collab/contracts";
 import { ActionDrawer } from "./actions.tsx";
 import { Composer, ComposerDialog, type ComposerProps } from "./composer.tsx";
 import { describeError } from "./errors.ts";
@@ -47,6 +48,7 @@ export function App() {
   const submittingRef = useRef(false);
   const [goal, setGoal] = useState("");
   const [composerVersion, setComposerVersion] = useState(0);
+  const [startWith, setStartWith] = useState<"question" | "document">("question");
   const focusRun = useRef(false);
   const followCouncil = useRef<string | null>(null);
   const [workspace, setWorkspace] = useState("");
@@ -59,6 +61,7 @@ export function App() {
   const [readableRootsTouched, setReadableRootsTouched] = useState(false);
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [draftLoaded, setDraftLoaded] = useState(false);
+  const [preferences, setPreferences] = useState<Preferences | null>(null);
   const listeners = useRef(new Set<(message: LiveMessage) => void>()).current;
   const tell = (message: LiveMessage) => listeners.forEach((listener) => listener(message));
   const { ready, connected, get, post, reconnect } = useConnection({
@@ -201,6 +204,11 @@ export function App() {
   async function refresh(): Promise<void> {
     // A draft that could not be read is tried again on the next connection.
     if (desktop && !drafts.current!.loaded) await restoreDraft();
+    // Known before a brief can be sent. Without them the ordinary defaults stand.
+    if (!legacyDemo) {
+      const known = await read<Preferences>("/api/preferences", "").catch(() => null);
+      if (known) setPreferences(known);
+    }
     const [next, state] = await Promise.all([
       read<RunProjection[]>("/api/runs", "Unable to load collaboration history."),
       read<SystemState>("/api/system", "Unable to load collaboration history."),
@@ -279,7 +287,16 @@ export function App() {
     event.preventDefault();
     if (!ready || submittingRef.current || workspacePickerOpen) return;
     const form = new FormData(event.currentTarget as HTMLFormElement);
-    if (!String(form.get("goal") ?? "").trim()) {
+    const reviewing = form.get("start") === "document";
+    const document = reviewing ? { name: String(form.get("documentName") ?? "").trim(), text: String(form.get("documentText") ?? "") } : null;
+    if (document && !document.text.trim()) {
+      setSubmitError("Paste your document or choose a text file before starting.");
+      return;
+    }
+    // Its first line becomes the title in the history.
+    const brief = String(form.get("goal") ?? "").trim() ||
+      (document ? `Review “${document.name || openingWords(document.text)}”\n\nFind mistakes, gaps and weak assumptions.` : "");
+    if (!brief) {
       setSubmitError("Describe a question or goal before starting.");
       return;
     }
@@ -305,15 +322,19 @@ export function App() {
         .filter(Boolean);
       const maxDurationMinutes = Number(form.get("maxDurationMinutes"));
       const response = await post("/api/runs", {
-        goal: form.get("goal"),
+        goal: document ? brief : form.get("goal"),
         workflow: legacyDemo ? "execution" : "planning",
         ...(!legacyDemo ? {
           ...(form.get("projectRunId") ? { projectRunId: form.get("projectRunId"), includeAnswer: form.has("includeAnswer") } : {}),
           ...(form.get("projectName") ? { projectName: form.get("projectName") } : {}),
           freshProject: form.has("freshProject"),
           keepStageThreads: form.has("keepStageThreads"),
-          planningProfile: form.get("planningProfile"),
-          ...(form.get("planningProfile") === "deep" && form.has("autoCouncil")
+          ...(document ? { document } : {
+            planningProfile: form.get("planningProfile"),
+            planningLength: form.get("planningLength"),
+          }),
+          ...(form.has("unattended") ? { unattended: true } : {}),
+          ...(!document && form.get("planningProfile") === "deep" && form.has("autoCouncil")
             ? { autoCouncil: { version: 1, effort: form.get("councilEffort"), rounds: COUNCIL_ROUNDS } } : {}),
           planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
@@ -361,6 +382,7 @@ export function App() {
       setCreatorOpen(false);
       setGoal("");
       drafts.current!.change({ goal: "", fields: {}, workspace: "", projectRunId: "" });
+      if (!legacyDemo) rememberChoices(form);
       setComposerVersion((version) => version + 1);
       if (!legacyDemo) changeProject("", "");
       setExportOutcome(null);
@@ -370,6 +392,49 @@ export function App() {
       submittingRef.current = false;
       setSubmitting(false);
     }
+  }
+
+  async function savePreferences(change: { saveFolder?: string | null; choices?: Preferences["choices"] }): Promise<string | null> {
+    try {
+      const response = await post("/api/preferences", change);
+      const body = await response.json();
+      if (!response.ok) return describeError(body.error, "This choice could not be saved.");
+      setPreferences(body);
+      return null;
+    } catch {
+      return "This choice could not be saved. Check the connection, then try again.";
+    }
+  }
+
+  /** The next review starts from these. Losing them costs a few clicks, so it is not worth a message. */
+  function rememberChoices(form: FormData): void {
+    const picked = REMEMBERED_CHOICES.flatMap((name) => {
+      const value = form.get(name);
+      // Deep review uses far more allowance, so it is chosen each time.
+      return typeof value === "string" && value !== "deep" ? [[name, value]] : [];
+    });
+    const choices = { ...preferences?.choices, ...Object.fromEntries(picked) };
+    // Shown at once: the review that was just started opens without waiting for this to be stored.
+    setPreferences((current) => ({ ...current, choices }));
+    void savePreferences({ choices });
+  }
+
+  async function changeSaveFolder(choose: boolean): Promise<void> {
+    setNotice("");
+    let saveFolder: string | null = null;
+    if (choose) {
+      try {
+        const response = await post("/api/workspace/pick", { purpose: "save" });
+        const body = await response.json();
+        if (!response.ok) return setNotice(describeError(body.error, "The folder chooser could not be opened."));
+        if (body.canceled) return;
+        saveFolder = body.path;
+      } catch {
+        return setNotice("The local service could not open the folder chooser.");
+      }
+    }
+    const failure = await savePreferences({ saveFolder });
+    if (failure) setNotice(failure);
   }
 
   async function chooseWorkspace(): Promise<void> {
@@ -433,6 +498,9 @@ export function App() {
     // The export buttons and the menu can be far below where the path appears.
     requestAnimationFrame(() => document.querySelector(".export-note")?.scrollIntoView({ block: "nearest" }));
   }
+  async function reveal(what: "export" | "saved"): Promise<void> {
+    await runAction("reveal", "The file could not be shown.", { what });
+  }
   exportCommand.current = () => {
     if (selected) void exportRun();
     else setNotice("Open a collaboration first, then export it.");
@@ -493,7 +561,11 @@ export function App() {
     changeProject: useStable(changeProject),
     applyWorkspace: useStable(applyWorkspace),
     chooseWorkspace: useStable(chooseWorkspace),
-    savedFields: useStable(() => drafts.current!.state.fields),
+    // An unsent brief keeps the choices made for it.
+    savedFields: useStable(() => ({ ...preferences?.choices, ...drafts.current!.state.fields })),
+    changeSaveFolder: useStable(changeSaveFolder),
+    reveal: useStable(reveal),
+    post: useStable(post),
     onFields: useStable((fields: Record<string, string | boolean>) => drafts.current!.change({ fields })),
     onReadableRoots: useStable((value: string) => {
       setReadableRootsTouched(true);
@@ -552,7 +624,11 @@ export function App() {
     workspacePickerError,
     readableRootsText,
     draftLoaded,
+    choicesLoaded: preferences !== null,
+    saveFolder: preferences?.saveFolder,
+    onSaveFolder: actions.changeSaveFolder,
     savedFields: actions.savedFields,
+    onStartWith: setStartWith,
     onFields: actions.onFields,
     onReadableRoots: actions.onReadableRoots,
     advisorSetupEnabled,
@@ -608,10 +684,10 @@ export function App() {
           {heroComposer ? (
             <div class="hero">
               <section class="card hero-composer" aria-labelledby="new-run-heading">
-                {legacyDemo ? <h2 id="new-run-heading">New collaboration</h2> : <BriefHeader/>}
+                {legacyDemo ? <h2 id="new-run-heading">New collaboration</h2> : <BriefHeader document={startWith === "document"} />}
                 <Brief key={composerVersion} {...composerProps} />
               </section>
-              <HowItWorks />
+              <HowItWorks document={startWith === "document"} />
             </div>
           ) : null}
 
@@ -625,6 +701,7 @@ export function App() {
                 onCancel={actions.cancelRun}
                 cancelling={cancelling === opened.runId}
                 onExport={actions.exportRun}
+                onReveal={actions.reveal}
               />
               {opened.goal?.continuation && <button type="button" class="parent-link" onClick={() => {
                 focusRun.current = true;
@@ -637,7 +714,7 @@ export function App() {
                 <div class="study">
                   {opened.council ? <CouncilLog run={opened}/> : <Activity run={opened} connected={connected} post={post} />}
                   <div class="reading-pane">
-                    <Reading connected={connected} run={opened} onExport={actions.exportRun} council={council} />
+                    <Reading connected={connected} run={opened} onExport={actions.exportRun} council={council} post={actions.post} />
                   </div>
                 </div>
               ) : (

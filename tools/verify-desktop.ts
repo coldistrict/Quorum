@@ -92,7 +92,8 @@ check("M1 runs outside the checkout with no network, Homebrew or development too
   }
 });
 
-check("M1 mismatched runtimes block new reviews and keep history readable", async () => {
+/** What a new review ends with when the tested versions differ from the installed ones. Sign-ins cannot be read. */
+async function withOtherVersions(change: (pins: any) => void, shown: string, verify: (blocked: any) => void) {
   const box = sandbox();
   const copy = detach(box);
   try {
@@ -106,8 +107,7 @@ check("M1 mismatched runtimes block new reviews and keep history readable", asyn
 
     const pinFile = join(copy, "Contents/Resources/app/pin-manifest.json");
     const pins = JSON.parse(readFileSync(pinFile, "utf8"));
-    pins.codex.version = "codex-cli 0.0.0-mismatch";
-    pins.claude.bundledCliVersion = "0.0.0";
+    change(pins);
     writeFileSync(pinFile, JSON.stringify(pins));
     const profile = join(box.root, "signed-out.sb");
     const real = homedir();
@@ -130,19 +130,34 @@ check("M1 mismatched runtimes block new reviews and keep history readable", asyn
       await app.waitFor(page.ready, "the composer");
       await app.eval(page.typeGoal("A new question"));
       await app.eval(page.submit);
-      await app.waitFor(`return document.body.innerText.includes('A compatible app update is needed')`, "the update notice", 60_000);
+      await app.waitFor(shown, "the outcome", 60_000);
       const runs = await app.eval<any[]>(page.runs);
       const blocked = runs.find((run) => run.goal.goal === "A new question");
       assert.equal(Object.values(blocked.budgets.provider).reduce((n: number, b: any) => n + b.consumed, 0), 0);
-      assert.equal(blocked.billing.codex.blockingPredicate, "codex.pin_drift");
-      assert.equal(blocked.billing.claude.blockingPredicate, "claude.pin_drift");
+      verify(blocked.billing);
     } finally {
       await app.quit();
     }
   } finally {
     box.remove();
   }
-});
+}
+
+check("M1 mismatched runtimes block new reviews and keep history readable", () => withOtherVersions((pins) => {
+  pins.codex.version = "codex-cli 0.0.1";
+  pins.codex.combinedSchemaCanonicalSha256 = "0".repeat(64);
+  pins.claude.bundledCliVersion = "0.0.0";
+}, `return document.body.innerText.includes('A compatible app update is needed')`, ({ codex, claude }) => {
+  assert.equal(codex.blockingPredicate, "codex.pin_drift");
+  assert.equal(claude.blockingPredicate, "claude.pin_drift");
+}));
+
+// The sign-in is asked for only after the version was accepted.
+check("M1 a newer Codex with the same interface is accepted", () => withOtherVersions((pins) => {
+  pins.codex.version = "codex-cli 0.0.1";
+}, `return document.body.innerText.includes('codex account authentication required')`, ({ codex }) => {
+  assert.equal(codex?.blockingPredicate, undefined);
+}));
 
 check("M2 the window stays on the app's own origin and refuses popups", async () => {
   const box = sandbox();
@@ -231,6 +246,16 @@ check("M2 sign-in runs outside the page, after consent, and can be cancelled", a
     const written = readFileSync(record, "utf8");
     assert.match(written, /^auth login --claudeai$/m);
     assert.ok(!written.includes("test-key-not-real"), "an API key reached the sign-in");
+    await app.send("press", { button: "OK" });
+
+    // Left to itself, Gemini's program replaces its own file with a version that is not accepted.
+    writeFileSync(record, "");
+    await new Promise((done) => setTimeout(done, 500));
+    await app.send("signin", { provider: "gemini" });
+    await until("Sign in to Gemini?");
+    await app.send("press", { button: "Continue" });
+    await until("Gemini reports it is signed in");
+    assert.match(readFileSync(record, "utf8"), /^login$[^]*^AGY_CLI_DISABLE_AUTO_UPDATE=true$/m);
     await app.send("press", { button: "OK" });
 
     writeFileSync(record + ".slow", "");
@@ -437,6 +462,39 @@ check("M4 familiar defaults, and an unsent brief that survives a restart", async
     await app.waitFor(`return document.body.innerText.includes('An unfinished thought')`, "history");
     assert.equal(await app.eval(`return document.documentElement.dataset.theme`), "dark");
     assert.equal(await app.eval(`return [...document.querySelectorAll('textarea[name="goal"]')].map(t => t.value).join('')`), "");
+  } finally {
+    await app.quit();
+    box.remove();
+  }
+});
+
+check("M4 a document of one's own is reviewed, and its plan is saved where it will be built", async () => {
+  const box = sandbox();
+  const app = launch(box);
+  const type = (name: string, value: string) => `const box = document.querySelector(${JSON.stringify(name)});
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value').set.call(box, ${JSON.stringify(value)});
+    box.dispatchEvent(new Event('input', { bubbles: true })); return true;`;
+  const press = (label: string) => `[...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(${JSON.stringify(label)})).click(); return true;`;
+  try {
+    await app.waitFor(page.ready, "the composer");
+    await app.eval(`document.querySelector('[name="start"][value="document"]').click(); return true`);
+    await app.waitFor(`return Boolean(${field("documentText")})`, "the document field");
+    await app.eval(type('[name="documentText"]', "# Garden plan\n\nDig the beds in March."));
+    await app.eval(page.submit);
+    const run = await finished(app);
+    assert.equal(run.goal.document.text, "# Garden plan\n\nDig the beds in March.");
+    assert.equal(box.dispatches().length, 2, "a document without objections takes two calls");
+    await app.waitFor(`return [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Start building')`, "Start building");
+    await app.eval(press("Start building"));
+    const project = join(box.root, "garden project");
+    mkdirSync(project);
+    await app.waitFor(`return Boolean(document.querySelector('.build-folder input'))`, "the folder field");
+    await app.eval(type(".build-folder input", project));
+    await app.waitFor(`return [...document.querySelectorAll('button')].some(b => b.textContent.trim().startsWith('Save plan and open') && !b.disabled)`, "the save button");
+    await app.eval(press("Save plan and open"));
+    await app.waitFor(`return document.body.innerText.includes('Plan saved as')`, "the saved plan");
+    assert.deepEqual(readdirSync(project), ["Plan - Garden plan.md"]);
+    assert.match(readFileSync(join(project, "Plan - Garden plan.md"), "utf8"), /^# Garden plan\n\nDig the beds in March\./);
   } finally {
     await app.quit();
     box.remove();

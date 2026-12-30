@@ -19,6 +19,7 @@ Three additional compatibility tests rely on exact, historical canary receipts w
 For the browser workflows, run the following after the shared build.
 
 ```sh
+npm run verify:everyday
 npm run verify:planning-ui
 npm run verify:projects
 npm run verify:debate
@@ -26,6 +27,8 @@ npm run verify:ui-regressions
 npm run verify:council
 npm run verify:council-scenarios
 ```
+
+`verify:everyday` walks through reviewing a document, a full plan, an unattended review, the save folder, remembered choices and **Start building**, with simulated providers.
 
 ## Packaged Mac app
 
@@ -43,10 +46,16 @@ The [measurement tool](../tools/measure-desktop.ts) uses synthetic history and s
 
 ## What was exercised
 
-In the December 2026 source check on Apple silicon, the production build, [runtime pins](../pin-manifest.json), dispatch audit, workspace tests and six Chromium suites passed. All 31 packaged checks passed. Each browser engine passed 23 Council scenarios with zero live model starts. Duet also opened with a temporary history and exchanged its single-use link. No review was submitted to a provider.
+In the December 2026 source check on Apple silicon, the production build, [runtime pins](../pin-manifest.json), dispatch audit, workspace tests and six Chromium suites passed. All 33 packaged checks passed. Each browser engine passed 23 Council scenarios with zero live model starts. Duet also opened with a temporary history and exchanged its single-use link. No review was submitted to a provider.
 
 The [screenshots](images) show the packaged Mac test window and its real review interface. The service used synthetic provider responses and a disposable SQLite history. The migration example illustrates how the review changes a plan. It is not a measured provider result.
 
-Earlier Duet runs used real provider sessions. The [project checks](duet-workspace.md) document a two-provider review and native session reopening. Later synthetic briefs exercised live Gemini critique and reconsideration in Duet. In an eight-case comparison, all three approaches (two Council variants and a second Codex and Claude review) corrected the same three seeded errors and raised no false alarms on the five controls. These observations do not establish an accuracy advantage, current account eligibility or how much memory an extended live Mac review uses.
+Earlier Duet runs used real provider sessions. The [project checks](duet-workspace.md) document a two-provider review and native session reopening. Later synthetic briefs exercised live Gemini critique and reconsideration in Duet. In an eight-case comparison, all three approaches (two Council variants and a second Codex and Claude review) corrected the same three seeded errors and raised no false alarms on the five controls.
+
+A later test planted 24 mistakes in copies of six real plans and had each model review every copy with and without a checklist, 48 live calls in all. One Codex and one Claude review together found 20.5 of the 24 on average, two Claude reviews found 20 and two Codex reviews found 18, so it did not show that two models find more than Claude used twice. The checklist halved false alarms without missing more, and reviews of your own document use it. The [test tool](../tools/planted-mistakes.ts) enforces its call limit and hides the model from the raters.
+
+Live runs followed in Duet, on subscriptions and with separate histories. Two asked for a full plan with nobody there to answer, in 10 and 7 calls. One reviewed a Markdown plan in 5 calls. Another took a full plan through a Deep review in 9 calls and an automatic Gemini review in 7. Gemini found five gaps in a plan that Codex and Claude had both approved, three of them material, and accepted all five corrections. That finished plan was then reviewed again as a person's own document, in 5 calls. The packaged Mac app was tested with simulated providers only.
+
+These observations do not establish an accuracy advantage, current account eligibility or how much memory an extended live Mac review uses.
 
 [Setup](setup.md) · [Review guide](reviews.md) · [Quorum](../README.md)

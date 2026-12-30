@@ -1,9 +1,10 @@
-import { getPlanningLimits, type RunProjection } from "@collab/contracts";
+import { getPlanningLimits, planningMinutes, type RunProjection } from "@collab/contracts";
 import { CornerDownRight, Folder } from "lucide-preact";
 import { useEffect, useState } from "preact/hooks";
 import { billingLabel } from "./billing.tsx";
 import { projectName } from "./projects.tsx";
-import { reviewNames } from "./review-settings.tsx";
+import { describeError } from "./errors.ts";
+import { reviewKind } from "./review-settings.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, RelativeTime, StatusPill, firstLine, humanize, runStatus } from "./ui.tsx";
 
 /** The project, unless it only repeats the brief's title, and when the work ran. */
@@ -35,6 +36,7 @@ export function RunHeader({
   cancelling,
   onContinue,
   onExport,
+  onReveal,
 }: {
   cancelling: boolean;
   run: RunProjection;
@@ -43,7 +45,9 @@ export function RunHeader({
   onCancel: () => void;
   onContinue: () => void;
   onExport: () => void;
+  onReveal: (what: "export" | "saved") => void;
 }) {
+  const saved = run.savedAnswer;
   const status = !connected && !run.completedAt ? { label: "Reconnecting", tone: "muted" as const } : runStatus(run);
   // The first line of a brief is its title; the rest follows in body type.
   // A long brief is clamped so the run's status and answer stay near the top;
@@ -57,6 +61,7 @@ export function RunHeader({
   const calls = run.council?.attempts.length ?? Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
   const profile = run.goal?.planningProfile ?? "standard";
   const defaults = getPlanningLimits(profile);
+  const minutes = (run.goal?.stopConditions?.maxDurationMinutes ?? planningMinutes(profile, run.goal?.planningLength)) + (run.planning?.extraMinutes ?? 0);
   const limit = run.planning
     ? run.goal?.usefulWorkBudget.combined ?? defaults.maxCalls
     : Object.values(run.budgets.provider).reduce((n, b) => n + b.limit, 0);
@@ -143,14 +148,29 @@ export function RunHeader({
           <span>
             Exported document (when available), events, and review history with checksums to{" "}
             <code>{exportOutcome.destination}</code>
+            {" "}<button type="button" class="link-button" onClick={() => onReveal("export")}>Show in Finder</button>
           </span>
+        </p>
+      ) : null}
+      {saved && "path" in saved ? (
+        <p class="saved-note">
+          {Icon.check({ size: 14 })}
+          <span>
+            Saved to <code>{saved.path}</code>
+            {" "}<button type="button" class="link-button" onClick={() => onReveal("saved")}>Show in Finder</button>
+          </span>
+        </p>
+      ) : saved ? (
+        <p class="saved-note saved-note-failed">
+          {Icon.alert({ size: 14 })}
+          <span>This answer was not saved to your folder. {describeError(saved.error, "The file could not be written.")} The answer itself is safe here.</span>
         </p>
       ) : null}
       <details class="run-details">
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
           <span>Run details</span>
-          <small>{run.planning ? `${run.council ? "Council" : reviewNames[profile]} · ${calls} of ${limit} calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? defaults.maxDurationMinutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
+          <small>{run.planning ? `${run.council ? "Council" : reviewKind(run)} · ${calls} of ${limit} calls · ${minutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
         </summary>
         <div class="run-details-body">
           {run.planning ? <>{!run.council && providerSummary}
@@ -208,8 +228,9 @@ export function RunHeader({
               : run.goal?.resourceMode === "serialized" ? "Codex and Claude take turns"
               : "Codex and Claude work at the same time when memory allows"}</span>
             {run.goal?.stopConditions?.maxDurationMinutes ? (
-              <span class="chip chip-muted">Stop: {run.goal.stopConditions.maxDurationMinutes} min</span>
+              <span class="chip chip-muted">Stop: {run.planning ? minutes : run.goal.stopConditions.maxDurationMinutes} min</span>
             ) : null}
+            {run.goal?.unattended ? <span class="chip chip-muted">Keeps going without you</span> : null}
             {run.goal?.workspace ? (
               <span class="chip chip-muted chip-path" title={run.goal.workspace}>
                 {Icon.folder({ size: 12 })} {run.goal.workspace}

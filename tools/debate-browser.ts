@@ -254,8 +254,8 @@ try {
   await start.click();
   await expect(page.locator('.planning-status')).toContainText('Disagreement recorded');
   const second = app.store.projection(app.store.listRunIds().find(id => id !== run.runId)!);
-  assert.equal(second.goal!.planningModels?.codex?.effort, 'high');
-  assert.equal(second.goal!.planningModels?.claude?.effort, 'high');
+  // Models and effort start as they were for the last review.
+  assert.deepEqual(second.goal!.planningModels, extraHigh);
   assert.equal(second.goal!.usefulWorkBudget.combined, 11);
   assert.ok(second.planning!.revisionStop);
   assert.deepEqual(second.goal?.autoCouncil, { version: 1, effort: 'high', rounds: 2 });

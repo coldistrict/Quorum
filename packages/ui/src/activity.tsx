@@ -4,13 +4,14 @@ import { getPlanningLimits, planningElapsedMs, type PlanningCallIdentity, type P
 import { callHistory, type Step } from "./history.ts";
 import { Markdown, PhaseTimeline, VERDICT } from "./planning-view.tsx";
 import { Sheet } from "./sheet.tsx";
-import { PHASE_NAME, ROLES, challengeLabel, planningStages, stillFinishing } from "./stages.ts";
+import { PHASE_NAME, ROLES, challengeLabel, planningStages, stillFinishing, suppliedLabel } from "./stages.ts";
 import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, modelLabel, planningModelInfo, seconds, Timer } from "./ui.tsx";
 
 function callLabel(run: RunProjection, step: Step) {
   if (step.phase === "cross_review") return challengeLabel(run, step.key);
-  const label = PHASE_NAME[step.phase] || (step.output as { title: string }).title;
   const revision = step.key.match(/(?:document|review):(\d+)/)?.[1];
+  if (run.goal?.document && revision) return suppliedLabel(step.phase === "review", Number(revision));
+  const label = PHASE_NAME[step.phase] || (step.output as { title: string }).title;
   return revision && run.planning!.documents.length > 1 ? `${label} · v${revision}` : label;
 }
 
