@@ -19,16 +19,22 @@ export function fixturePort(options: { reject?: boolean; alwaysReject?: boolean;
       if(options.clarify && !task.userAnswers.length && input.role==='codex') return {output:{question:'How many hours per week can you commit?',result:null},usage:{input:100,cachedInput:0,output:20,reasoning:0}};
       if(input.phase==='review' || input.phase==='cross_review') {
         const number=task.task.document?.number ?? 0;
+        // The person's own document: say which passage is meant.
+        const supplied=task.task.document?.author==='owner'||task.task.document?.edits;
         const rejected=input.phase==='review' && input.role==='claude' && (options.alwaysReject || options.reject && number===1);
-        result={verdict:rejected?'revision_requested':options.disagree && input.phase==='review' && input.role==='claude'?'disagreement':'approved',rationale:rejected?'The schedule exceeds the time available.':options.disagree?'Speed and depth remain a legitimate preference tradeoff.':'The document meets the supplied brief.',objections:rejected?[{id:'time',severity:'material',issue:'The schedule exceeds the available time.',correction:'Reduce scope and revise the schedule.',evidenceIds:['E1']}]:[],conditions:conditions.map(condition=>({condition,status:options.unmet?'unmet':'met',reason:options.unmet?'Required evidence is unavailable.':'Present in the document.'}))};
+        result={verdict:rejected?'revision_requested':options.disagree && input.phase==='review' && input.role==='claude'?'disagreement':'approved',rationale:rejected?'The schedule exceeds the time available.':options.disagree?'Speed and depth remain a legitimate preference tradeoff.':'The document meets the supplied brief.',objections:rejected?[{id:'time',severity:'material',issue:'The schedule exceeds the available time.',correction:'Reduce scope and revise the schedule.',evidenceIds:supplied?[]:['E1'],...(supplied?{quote:task.task.document.body.trim().split('\n').at(-1),missing:''}:{})}]:[],conditions:conditions.map(condition=>({condition,status:options.unmet?'unmet':'met',reason:options.unmet?'Required evidence is unavailable.':'Present in the document.'}))};
       }
       if(input.phase==='synthesis' && options.empty) result.body='';
-      if(input.phase==='revision') {
+      if(input.phase==='revision' && (task.task.previous.author==='owner'||task.task.previous.edits)) {
+        const passage=task.task.previous.body.trim().split('\n').at(-1);
+        result={edits:options.unchanged?[]:[{find:passage,replace:passage+' Two short sessions per week are enough.',reason:'Reduced scope after the reviewer identified the schedule problem.'}],
+          dispositions:task.task.reviews.flatMap((r:any)=>r.objections.map((o:any)=>({objectionId:o.id,disposition:options.unchanged?'retained':'addressed',reason:options.unchanged?'The person chose this schedule.':'The last sentence now sets a smaller schedule.'}))),unresolved:[]};
+      } else if(input.phase==='revision') {
         result.body=options.unchanged?fixtureDocument().body:`Revised plan ${task.task.previous.number+1}: reduce the schedule to two short sessions per week. Keep a progress log and review it after two weeks.`;
         result.changes=['Reduced scope after the reviewer identified the schedule problem.'];
         result.dispositions=task.task.reviews.flatMap((r:any)=>r.objections.map((o:any)=>({objectionId:o.id,disposition:'addressed',reason:'The body now uses a smaller schedule.'})));
       }
-      if(options.unmet && ['synthesis','revision'].includes(input.phase)) result.conditions=result.conditions.map((c:any)=>({...c,status:'unmet',reason:'Required source unavailable.'}));
+      if(options.unmet && result.conditions && ['synthesis','revision'].includes(input.phase)) result.conditions=result.conditions.map((c:any)=>({...c,status:'unmet',reason:'Required source unavailable.'}));
       return {output:{question:'',result},usage:{input:100,cachedInput:0,output:50,reasoning:0},usageComplete:true};
     },
     async close() {},

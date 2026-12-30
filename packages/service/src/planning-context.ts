@@ -2,11 +2,12 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { effectivePlanning, councilSummary, assessConditions, PLANNING_FILE_BUDGET_BYTES, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
+import { effectivePlanning, councilSummary, assessConditions, MAX_DOCUMENT_CHARACTERS, PLANNING_FILE_BUDGET_BYTES, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
 import { redactSecrets } from '@collab/security';
 
 const AUTOMATIC_README_BYTES = 64_000;
-const PREVIOUS_ANSWER_BYTES = 64_000;
+// The longest document a person can have reviewed, in its longest form, and the reviews of it.
+const PREVIOUS_ANSWER_BYTES = MAX_DOCUMENT_CHARACTERS * 4 + 64_000;
 
 export function assertPlanningContextPath(local: string): void {
   if (local.startsWith(`..${sep}`) || local === '..' || isAbsolute(local) ||

@@ -7,7 +7,8 @@ const SECRET_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
   /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g,
   /\bsk-proj-[A-Za-z0-9_-]{16,}\b/g,
-  /\b(?:Bearer|token)\s+[A-Za-z0-9._~+/-]{16,}=*\b/gi,
+  // A credential has a digit or a capital inside. Without that, “token authentication/authorization” is just words.
+  /\b(?:[Bb]earer|BEARER|[Tt]oken|TOKEN)\s+(?=[A-Za-z._~+/-]*(?:\d|[a-z][A-Z]))[A-Za-z0-9._~+/-]{16,}=*\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
 ];
 

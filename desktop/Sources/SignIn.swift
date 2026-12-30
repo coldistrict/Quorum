@@ -8,6 +8,7 @@ final class SignIn {
         let name: String
         let program: String?
         let arguments: [String]
+        var environment: [String: String] = [:]
     }
 
     static func provider(_ id: String, resources: URL, support: URL) -> Provider? {
@@ -25,14 +26,17 @@ final class SignIn {
             result = Provider(name: "Claude", program: cli.path, arguments: ["auth", "login", "--claudeai"])
         case "gemini":
             result = Provider(name: "Gemini", program: Settings.load(support).geminiRuntime(support),
-                              arguments: ["login"])
+                              arguments: ["login"],
+                              // Otherwise it replaces itself with a version that Quorum does not accept.
+                              environment: ["AGY_CLI_DISABLE_AUTO_UPDATE": "true"])
         default:
             return nil
         }
         #if AUTOMATION
         // Tests stand in a harmless script for the provider's program.
         if let fake = ProcessInfo.processInfo.environment["QUORUM_LOGIN_PROGRAM"] {
-            result = Provider(name: result.name, program: fake, arguments: result.arguments)
+            result = Provider(name: result.name, program: fake, arguments: result.arguments,
+                              environment: result.environment)
         }
         #endif
         return result
@@ -64,7 +68,7 @@ final class SignIn {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: program)
         process.arguments = provider.arguments
-        process.environment = Service.environment()
+        process.environment = Service.environment().merging(provider.environment) { $1 }
         process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
         let input = Pipe()
         process.standardInput = input
@@ -88,8 +92,8 @@ final class SignIn {
                         self?.report("\(provider.name) reports it is signed in",
                                      "Press Retry on the review to check your subscription.", in: window)
                     } else {
-                        let command = ([program] + provider.arguments)
-                            .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+                        let command = (provider.environment.map { "\($0)=\($1)" } + ([program] + provider.arguments)
+                            .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" })
                             .joined(separator: " ")
                         self?.report("\(provider.name) did not finish signing in",
                                      "Nothing was changed by Quorum. You can run its sign-in yourself:\n\n\(command)",

@@ -288,7 +288,7 @@ describe('when one side of a pair stops', () => {
       await pause(3);
       steps[1]!();
       const card = await r.card();
-      expect(card).toMatchObject({ agent: asks, actions: ['Answer', 'Cancel'] });
+      expect(card).toMatchObject({ agent: asks, actions: ['Answer', 'Use your best judgement', 'Cancel'] });
       expect(card.body).toMatch(/^Which language\?/);
       expect(card.body).toContain('NETWORK_DOWN');
       expect(r.cards).toHaveLength(1);

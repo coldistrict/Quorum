@@ -267,7 +267,8 @@ try {
       await tick('input[name="planningProfile"][value="deep"]');
       await expect.poll(() => surface.eval(`return document.querySelector('[name="autoCouncil"]')?.checked`)).toBe(true);
       if (t.mode === "opt-out") await tick('[name="autoCouncil"]', false);
-      if (t.fable) await set("claudeModel", "claude-fable-5-2");
+      // Chosen each time, because the model of the last review is filled in.
+      await set("claudeModel", t.fable ? "claude-fable-5-2" : "claude-opus-5-6");
       if (t.xhigh) await set("councilEffort", "xhigh");
       await press("Start collaboration");
       const sourceId = () =>

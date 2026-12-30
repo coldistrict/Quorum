@@ -5,15 +5,18 @@ import assert from "node:assert/strict";
 import type { ProviderRole, RunProjection } from "@collab/contracts";
 import { callHistory, type Step } from "../src/history.ts";
 import { outlineRun, planningElapsedMs } from "@collab/contracts";
+import { openingWords } from "../src/document-field.tsx";
+import { DraftKeeper, type SavedState } from "../src/drafts.ts";
 import { bodyText } from "../src/actions.tsx";
+import { joinWrapped } from "../src/planning-view.tsx";
 import { projectName, taskTitle } from "../src/projects.tsx";
 import { mergeHistory, mergeRun } from "../src/runs.ts";
 import { runStatus } from "../src/ui.tsx";
 import { challengeLabel, completedRounds, planningStages, stillFinishing } from "../src/stages.ts";
 import { bothDrafting, callSteps, draft, finishedRun, planningRun, review, roles, step, waitingRun, working } from "./projections.ts";
 
-const checks: Array<[string, () => void]> = [];
-const check = (name: string, run: () => void) => checks.push([name, run]);
+const checks: Array<[string, () => void | Promise<void>]> = [];
+const check = (name: string, run: () => void | Promise<void>) => checks.push([name, run]);
 
 /** Every way two sequences can interleave while each keeps its own order. */
 function merges<T>(a: T[], b: T[]): T[][] {
@@ -24,6 +27,33 @@ const summary = (steps: Step[]) => callHistory(steps).map((call) => ({
   role: call.step.role, title: (call.step.output as { title?: string }).title,
   model: (call.identity?.output as { model?: string } | undefined)?.model, time: call.time,
 })).sort((a, b) => a.role.localeCompare(b.role));
+
+check("lines broken at a fixed width read as one, and short lines stay apart", () => {
+  assert.equal(joinWrapped(["The learner states the central model in their own words (terminology-", "  lenient) and supports one prediction, pre- and post-lesson, with it."]),
+    "The learner states the central model in their own words (terminology-lenient) and supports one prediction, pre- and post-lesson, with it.");
+  assert.equal(joinWrapped(["The beds are dug in March when the ground is soft", "and planted in April."]), "The beds are dug in March when the ground is soft and planted in April.");
+  assert.equal(joinWrapped(["Owner: Ana", "Date: 4 May"]), null);
+  assert.equal(joinWrapped(["This line ends with a break that was asked for.  ", "Next."]), null);
+  assert.equal(joinWrapped(["One line."]), null);
+});
+
+check("documents without a name are told apart by their opening words", () => {
+  assert.equal(openingWords("\n---\n\n# Garden plan\n\nDig."), "Garden plan");
+  assert.equal(openingWords("x".repeat(80)), "x".repeat(60) + "…");
+});
+
+check("an unsent document is kept, also without an instruction", async () => {
+  const sent: SavedState[] = [];
+  const keeper = new DraftKeeper(async (state) => { sent.push(structuredClone(state)); return new Response("{}"); }, () => {});
+  keeper.loaded = true;
+  keeper.change({ goal: "", fields: { start: "document", documentText: "# Garden plan" } });
+  await keeper.flush();
+  assert.equal(sent.at(-1)!.fields!.documentText, "# Garden plan");
+  // With nothing written the defaults return.
+  keeper.change({ goal: " ", fields: { start: "document", documentText: " ", planningProfile: "deep" } });
+  await keeper.flush();
+  assert.deepEqual(sent.at(-1)!.fields, {});
+});
 
 check("two calls at once keep their own model, answer and time in every order of records", () => {
   const one = callSteps("codex", "proposal", "0|proposal:codex", "a1", draft("Codex draft"), { durationMs: 10 });
@@ -248,7 +278,7 @@ check("a review that was read in full is not replaced by its place in the list",
 });
 
 for (const [name, run] of checks) {
-  run();
+  await run();
   console.log("PASS", name);
 }
 console.log(`RESULT ${JSON.stringify({ suite: "ui-logic", passed: true, checks: checks.length, modelStarts: 0 })}`);

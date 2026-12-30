@@ -58,7 +58,7 @@ export function Sidebar({
           <DuetMark />
           <div class="brand-text">
             <h1>{appName}</h1>
-            <p>Codex + Claude</p>
+            <p>Codex + Claude + Gemini</p>
           </div>
         </div>
         {hideNew ? null : (

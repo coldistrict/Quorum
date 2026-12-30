@@ -238,6 +238,22 @@ check("typing while a saved draft still loads is not overwritten by it", async (
   await expect.poll(() => saves(service).at(-1)?.body.goal).toBe("A new thought");
 });
 
+check("a choice made while saved ones are being put back stays", async ({ page, service }) => {
+  // Widens the moment between reading the saved choices and applying them.
+  await page.addInitScript(() => {
+    const real = window.setTimeout.bind(window);
+    window.setTimeout = ((run: () => void, ms?: number) => real(run, ms || 500)) as typeof window.setTimeout;
+  });
+  service.state.answer = (method, path) =>
+    method === "GET" && path === "/api/ui-state" ? { delay: 500, body: { theme: "dark" } } : undefined;
+  await page.goto(service.launchUrl);
+  await brief(page).fill("A new thought");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("radio", { name: "Deep" }).check();
+  await page.waitForTimeout(900);
+  await expect(page.getByRole("radio", { name: "Deep" })).toBeChecked();
+});
+
 check("a draft is saved while the typing goes on, and at once before the window can go", async ({ page, service, open, hide }) => {
   await open();
   await page.waitForTimeout(500);
@@ -255,6 +271,15 @@ check("a draft is saved while the typing goes on, and at once before the window 
   await page.keyboard.type("?");
   await hide(true);
   await settled("A brief typed without a pause!?");
+});
+
+check("a pasted document is still there after a restart, also without an instruction", async ({ page, service, open }) => {
+  await open();
+  await page.getByLabel("A document I have").check();
+  await page.locator('[name="documentText"]').fill("# Garden plan\n\nDig the beds.");
+  await expect.poll(() => saves(service).at(-1)?.body.fields?.documentText).toBe("# Garden plan\n\nDig the beds.");
+  await page.reload();
+  await expect(page.locator('[name="documentText"]')).toHaveValue("# Garden plan\n\nDig the beds.");
 });
 
 check("a slow save cannot land after a newer one", async ({ page, service, open }) => {

@@ -41,13 +41,15 @@ On first launch, **Start Empty** keeps Duet history separate. To share existing 
 
 | Reviewer | Integration | What you need |
 | --- | --- | --- |
-| Codex | [Codex app-server](../packages/adapters/src/codex-client.ts) over standard input and output | ChatGPT installed at `/Applications/ChatGPT.app`, its pinned Codex CLI `0.180.0-alpha.5.1` and a supported paid ChatGPT sign-in |
+| Codex | [Codex app-server](../packages/adapters/src/codex-client.ts) over standard input and output | ChatGPT installed at `/Applications/ChatGPT.app` with Codex CLI `0.180.0-alpha.5.1` or a compatible newer one, and a supported paid ChatGPT sign-in |
 | Claude | [Claude Agent SDK](../packages/adapters/src/claude-adapter.ts) `0.3.358` and its bundled CLI `2.1.358` | A supported Claude subscription with Claude Code access. Signing in to Claude Desktop alone may leave the SDK signed out. |
 | Gemini Neon | [Antigravity CLI](../packages/adapters/src/antigravity.ts) `1.6.4` for Darwin arm64 via ACP | Optional. Google AI Pro, the pinned signed `agy` executable and available Neon allowance |
 
 Use **Quorum → Sign In to Codex…** and **Sign In to Claude…**. For Gemini, choose **Quorum → Choose Gemini Runtime…**, select the separately installed `agy` executable and use **Sign In to Gemini…**. The browser version looks for `artifacts/runtime/antigravity/1.6.4/agy`. If the matching version is unavailable, disable automatic Gemini review. [Council setup and checks](council.md#antigravity-requirements)
 
-Use `npm run verify:pins` to compare the installed Codex version and generated schemas, bundled Claude CLI and SDK with the manifest. Vendor updates may break compatibility. A pin failure can block new reviews while leaving history readable. The app checks model availability and effort before sending. A model or effort mismatch can stop a stage.
+Use `npm run verify:pins` to compare the installed Codex version and generated schemas, bundled Claude CLI and SDK with the manifest. Vendor updates may break compatibility. A pin failure can block new reviews while leaving history readable.
+
+ChatGPT updates Codex by itself, so Quorum accepts a newer Codex version than the tested one if all of these hold: the program is signed by OpenAI’s team, both generated interface schemas are identical to the tested ones, and it enables no feature that Quorum does not know. The diagnostics then name the version that was tested. In any other case it blocks new reviews. Claude and Gemini are still accepted only in the tested versions. The app checks model availability and effort before sending. A model or effort mismatch can stop a stage.
 
 `npm run doctor -- --workspace .` queries provider metadata and catalogs from the checkout. It may connect to providers and read account status. It sends no review prompt and cannot verify a runtime chosen only in the Mac menu. Keep diagnostic output private. For a missing Claude login in Duet use `npm run login:claude`, then **Retry preflight**.
 

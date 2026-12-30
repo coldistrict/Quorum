@@ -104,6 +104,17 @@ it("stops as soon as all three agree", async () => {
   expect(f.current().state).toBe("completed_consensus");
 });
 
+it("asks to keep what was decided for an absent person marked, only where the plan has it", async () => {
+  const kept = "starting with exactly those words";
+  const check = (packet: CouncilPreview) => says(all(packet, "addressed"));
+  const f = await setup({ check, assumptions: ["Decided for you: Hire professional movers.", "The calendar is 2027."] });
+  await f.wait();
+  expect(f.calls.map((c) => c.prompt.includes(kept))).toEqual([false, false, true, false, false]);
+  const plain = await setup({ check });
+  await plain.wait();
+  expect(plain.calls.some((c) => c.prompt.includes(kept))).toBe(false);
+});
+
 it("goes around again until Gemini accepts the correction", async () => {
   const f = await setup({
     check: (packet, n) => says(all(packet, n === 1 ? "disputed" : "addressed", "The password is still untested."))

@@ -252,6 +252,12 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
     case 'debate_finished':
       next.planning!.debateStop = payload.reason;
       break;
+    case 'document_supplied':
+      // There are no private drafts to keep apart, so reviews can start at once.
+      next.planning!.documents.push(payload.document);
+      next.barrierReleased = true;
+      next.state = 'verifying';
+      break;
     case 'document_posted':
       next.planning!.documents.push(payload.document);
       resetReview(next.planning!);
@@ -266,7 +272,7 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
       next.planning!.answers.push({ cardId: payload.cardId, question: payload.question, answer: payload.answer });
       delete next.planning!.debateStop;
       resetReview(next.planning!);
-      next.openings = { codex: null, claude: null }; next.barrierReleased = false;
+      next.openings = { codex: null, claude: null }; next.barrierReleased = Boolean(next.goal?.document);
       next.actions = next.actions.filter(a => a.id !== payload.cardId);
       next.state = 'negotiating';
       break;
@@ -332,6 +338,9 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
         next.actions = next.actions.filter(
           (action) => action.kind !== "uncertain_effect",
         );
+      }
+      if (payload.decision === "more_time" && next.planning) {
+        next.planning.extraMinutes = (next.planning.extraMinutes ?? 0) + Number(payload.minutes);
       }
       if (!TERMINAL_RUN_STATES.has(next.state)) next.state = "negotiating";
       break;
@@ -405,6 +414,10 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
       }
       break;
     case "retry_scheduled":
+      if (payload.reason === "unattended" && next.planning) {
+        (next.planning.autoRetries ??= []).push(...(payload.keys as string[]));
+      }
+      break;
     case "verification_run":
     case "exported":
       break;

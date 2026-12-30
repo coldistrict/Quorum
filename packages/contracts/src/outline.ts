@@ -61,6 +61,7 @@ export function outlineRun(run: RunProjection): RunProjection {
     signoffs: {},
     materialChallenges: {},
     billing: {},
+    ...(run.goal?.document ? { goal: { ...run.goal, document: { ...run.goal.document, text: "" } } } : {}),
     ...(run.planning ? { planning: planningOutline(run.planning) } : {}),
     ...(run.council ? { council: councilOutline(run.council) } : {}),
   };

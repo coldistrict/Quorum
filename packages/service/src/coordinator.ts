@@ -7,18 +7,25 @@ import {
   DEFAULT_ADVISOR_CONFIG,
   getPlanningLimits,
   isAutoCouncil,
+  lengthOf,
+  MAX_DOCUMENT_CHARACTERS,
   MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
+  MORE_TIME_MINUTES,
   PLANNING_EFFORTS,
   PLANNING_FILE_BUDGET_BYTES,
+  PLANNING_LENGTHS,
   PLANNING_PROFILES,
+  planningMinutes,
   type AdvisorConfig,
   type AppendCommand,
   type GoalPacket,
+  type PlanningLength,
   type PlanningModels,
   type PlanningProfile,
   type ProviderRole,
   type PublicPacket,
+  type SuppliedDocument,
 } from "@collab/contracts";
 import {
   ApprovalBridge,
@@ -45,7 +52,7 @@ import {
 import { persistStableOverheadBreach } from "./overhead-notice.ts";
 import type { RealCollaborationRunner } from "./real-runner.ts";
 
-import { PLANNING_EXTENSION_CALLS, PlanningRunner, type PlanningOptions } from './planning-runner.ts';
+import { JUDGEMENT_ACTION, JUDGEMENT_ANSWER, judgementFor, MORE_TIME_ACTION, PLANNING_EXTENSION_CALLS, PlanningRunner, type PlanningOptions } from './planning-runner.ts';
 
 import { CouncilRunner } from "./council-runner.ts";
 import { assertPlanningContextPath } from "./planning-context.ts";
@@ -55,6 +62,10 @@ export interface CreateRunInput extends ProjectRequest {
   workflow?: 'planning' | 'execution';
   planningModels?: PlanningModels;
   planningProfile?: PlanningProfile;
+  planningLength?: PlanningLength;
+  unattended?: boolean;
+  /** The person's own document, to review as written. */
+  document?: SuppliedDocument;
   keepStageThreads?: boolean;
   autoCouncil?: GoalPacket["autoCouncil"];
   goal: string;
@@ -122,6 +133,17 @@ export interface CoordinatorOptions {
 const nativeQuestionText = (questions: Array<{ id: string; question: string; options?: string[] }>) =>
   questions.map(q => `${q.id}: ${q.question} ${(q.options ?? []).join(' / ')}`).join('\n');
 
+/** Secrets never reach a provider or the saved history, not even in the person's own text. */
+function checkedDocument(value: unknown): SuppliedDocument {
+  const { name, text } = (value ?? {}) as Partial<SuppliedDocument>;
+  if (typeof text !== 'string' || typeof name !== 'string') throw new Error('INVALID_DOCUMENT');
+  const clean = redactSecrets(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'));
+  if (!clean.trim()) throw new Error('DOCUMENT_EMPTY');
+  if (clean.includes('\0')) throw new Error('DOCUMENT_NOT_TEXT');
+  if (clean.length > MAX_DOCUMENT_CHARACTERS) throw new Error('DOCUMENT_TOO_LONG');
+  return { name: redactSecrets(name.trim()).slice(0, 200) || 'Pasted text', text: clean };
+}
+
 interface PendingApproval {
   runId: string;
   role: ProviderRole;
@@ -180,7 +202,17 @@ export class Coordinator {
         typeof input.planningProfile !== 'string' || !Object.hasOwn(PLANNING_PROFILES, input.planningProfile))) {
       throw new Error('INVALID_PLANNING_PROFILE');
     }
-    const planningProfile = workflow === 'planning' ? input.planningProfile ?? 'standard' : undefined;
+    const document = input.document === undefined ? undefined : checkedDocument(input.document);
+    if (document && (workflow !== 'planning' || input.autoCouncil !== undefined || (input.planningProfile ?? 'quick') !== 'quick')) throw new Error('INVALID_DOCUMENT_REVIEW');
+    const planningProfile = workflow === 'planning' ? input.planningProfile ?? (document ? 'quick' : 'standard') : undefined;
+    if (input.planningLength !== undefined && (workflow !== 'planning' ||
+        typeof input.planningLength !== 'string' || !Object.hasOwn(PLANNING_LENGTHS, input.planningLength))) {
+      throw new Error('INVALID_PLANNING_LENGTH');
+    }
+    if (input.unattended !== undefined && (workflow !== 'planning' || typeof input.unattended !== 'boolean')) {
+      throw new Error('INVALID_UNATTENDED');
+    }
+    const planningLength = document && lengthOf(document.text) === 'full' ? 'full' : input.planningLength;
     if (input.autoCouncil !== undefined && (planningProfile !== "deep" ||
         (input.mode ?? "real") !== "real" || !isAutoCouncil(input.autoCouncil))) {
       throw new Error("INVALID_AUTOMATIC_COUNCIL");
@@ -201,7 +233,7 @@ export class Coordinator {
     if (limits && ((perProvider ?? limits.perProvider) < MIN_PLANNING_CALLS_PER_PROVIDER ||
         (combined ?? limits.maxCalls) < MIN_COMBINED_PLANNING_CALLS)) throw new Error('PLANNING_BUDGET_TOO_SMALL');
     const duration = input.stopConditions?.maxDurationMinutes;
-    const maxDurationMinutes = limits ? duration ?? limits.maxDurationMinutes : duration == null ? null : Number(duration);
+    const maxDurationMinutes = limits ? duration ?? planningMinutes(planningProfile, planningLength) : duration == null ? null : Number(duration);
     if (maxDurationMinutes !== null && (!Number.isFinite(maxDurationMinutes) ||
         maxDurationMinutes < 0.001 || maxDurationMinutes > (limits ? maximum.maxDurationMinutes : 1_440))) {
       throw new Error("INVALID_MAX_DURATION_MINUTES");
@@ -303,6 +335,9 @@ export class Coordinator {
       ...(project ?? { projectContext: null }),
       ...(planningModels ? { planningModels } : {}),
       ...(planningProfile ? { planningProfile } : {}),
+      ...(planningLength === 'full' ? { planningLength } : {}),
+      ...(input.unattended ? { unattended: true } : {}),
+      ...(document ? { document } : {}),
       ...(input.autoCouncil ? { autoCouncil: input.autoCouncil } : {}),
       ...(project && input.keepStageThreads === true ? {keepStageThreads: true} : {}),
       goal: redactSecrets(input.goal.trim()),
@@ -396,7 +431,8 @@ export class Coordinator {
         !["Cancel", "Accept disagreement", "Decide"].includes(label)) {
       throw new Error("READ_ONLY_HISTORY");
     }
-    const suppliedDetails = redactSecrets(String(details ?? "").trim()).slice(
+    const judgement = label === JUDGEMENT_ACTION;
+    const suppliedDetails = judgement ? judgementFor(this.store.projection(runId).goal) : redactSecrets(String(details ?? "").trim()).slice(
       0,
       12_000,
     );
@@ -410,10 +446,11 @@ export class Coordinator {
     // The person has taken over from the automatic resume.
     this.options.memory?.release(runId);
     const nativeInput = this.pendingInputs.get(cardId);
-    if (nativeInput && label === 'Answer') {
+    if (nativeInput && (label === 'Answer' || judgement)) {
       if (nativeInput.runId !== runId) throw new Error('ACTION_RUN_MISMATCH');
       let answers: Record<string, string>;
-      try { answers = JSON.parse(suppliedDetails); if (!answers || typeof answers !== 'object' || Array.isArray(answers)) throw new Error('Not an answer map'); } catch { answers = nativeInput.questions.length === 1 ? { [nativeInput.questions[0].id]: suppliedDetails } : {}; }
+      if (judgement) answers = Object.fromEntries(nativeInput.questions.map(q => [q.id, suppliedDetails]));
+      else try { answers = JSON.parse(suppliedDetails); if (!answers || typeof answers !== 'object' || Array.isArray(answers)) throw new Error('Not an answer map'); } catch { answers = nativeInput.questions.length === 1 ? { [nativeInput.questions[0].id]: suppliedDetails } : {}; }
       if (!answers || nativeInput.questions.some(q => typeof answers[q.id] !== 'string' || !answers[q.id]!.trim())) throw new Error('CLARIFICATION_ANSWER_REQUIRED');
       if (projection.planning) this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `input:${cardId}`, payload: { cardId, question: card.body, answer: suppliedDetails } });
       else this.append({ runId, actor: 'user', type: 'human_override', idempotencyKey: `input:${cardId}`, payload: { cardId, decision: 'clarification_answer', question: card.body, information: suppliedDetails } });
@@ -423,7 +460,7 @@ export class Coordinator {
     }
     if (projection.planning && label !== 'Cancel') {
       // A question Codex asked itself can carry a note on why its call ended.
-      if (label === 'Answer') this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `answer:${cardId}`, payload: { cardId, question: card.questions ? nativeQuestionText(card.questions) : card.body, answer: suppliedDetails } });
+      if (label === 'Answer' || judgement) this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `answer:${cardId}`, payload: { cardId, question: card.questions ? nativeQuestionText(card.questions) : card.body, answer: suppliedDetails } });
       else if (label === 'Extend budget') {
         this.append({ runId, actor: 'user', type: 'planning_extension', idempotencyKey: `extend:${cardId}`, payload: { cardId, focus: suppliedDetails } });
         for (const role of ['codex','claude'] as const) {
@@ -431,6 +468,7 @@ export class Coordinator {
           if (units > 0) this.append({ runId, actor: 'user', type: 'budget_extended', idempotencyKey: `planning-budget:${cardId}:${role}`, payload: { role, units, cardId } });
         }
       } else if (label === 'Keep partial result') { this.planner().finish(runId); return; }
+      else if (label === MORE_TIME_ACTION) this.append({ runId, actor: 'user', type: 'human_override', idempotencyKey: `more-time:${cardId}`, payload: { cardId, decision: 'more_time', minutes: MORE_TIME_MINUTES } });
       else if (label === 'Retry collaboration') this.append({ runId, actor: 'user', type: 'human_override', idempotencyKey: `retry:${cardId}`, payload: { cardId, decision: 'retry_collaboration' } });
       else throw new Error(`ACTION_NOT_SUPPORTED:${label}`);
       queueMicrotask(() => { void this.runReal(runId, true); }); return;
@@ -1115,10 +1153,13 @@ export class Coordinator {
     if (method === "item/tool/requestUserInput") {
       const questions = message.params?.questions;
       if (!Array.isArray(questions) || !questions.length || questions.some((q: any) => typeof q.id !== 'string')) throw new Error('INVALID_PROVIDER_CLARIFICATION');
+      if (this.store.projection(runId).goal?.unattended) {
+        return { answers: Object.fromEntries(questions.map((q: any) => [q.id, { answers: [JUDGEMENT_ANSWER] }])) };
+      }
       const id = `native_input_${randomUUID()}`;
       const result = new Promise<unknown>(resolve => this.pendingInputs.set(id, { runId, questions, resolve }));
       const shown = questions.map((q: any) => ({ id: q.id as string, question: redactSecrets(String(q.question)), options: (q.options ?? []).map((o: any) => redactSecrets(String(o.label))) as string[] }));
-      this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: id, payload: { role: 'codex', card: { id, kind: 'needs_input', agent: 'codex', title: 'Codex needs your input', body: nativeQuestionText(shown), questions: shown, detailsLabel: 'Answer each question by its ID', requiresDetailsFor: ['Answer'], actions: ['Answer','Cancel'] } } });
+      this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: id, payload: { role: 'codex', card: { id, kind: 'needs_input', agent: 'codex', title: 'Codex needs your input', body: nativeQuestionText(shown), questions: shown, detailsLabel: 'Answer each question by its ID', requiresDetailsFor: ['Answer'], actions: ['Answer', JUDGEMENT_ACTION, 'Cancel'] } } });
       this.options.publish?.(runId); return result;
     }
     const workspace = this.store.projection(runId).goal?.workspace;

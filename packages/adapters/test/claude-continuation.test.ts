@@ -119,6 +119,13 @@ describe('planning SDK tool and turn boundaries', () => {
     expect(queryCalls[0]?.options).toMatchObject({ cwd: '/tmp/Learning TypeScript', title: 'Learning TypeScript · Proposal · plan', persistSession: true, tools: [], settingSources: [], strictMcpConfig: true, permissionMode: 'dontAsk' });
     expect(queryCalls[0]?.options.resume).toBeUndefined();
   });
+  it('says why a call failed when only the result tells', async () => {
+    scripts = [async function* () { yield init('signed-out'); yield { type: 'result', subtype: 'success', is_error: true, result: 'OAuth token has expired. Please run /login' }; }];
+    const adapter = new ClaudeAgentAdapter({ cwd: '/tmp/planning' });
+    (adapter as any).billing = { route: 'subscription_allowance' };
+    await expect(adapter.startBurst({ runId: 'plan', prompt: 'Create a plan', executionProfile: 'planning', readOnly: true, maxTurns: 2,
+      authorization: { id: 'plan-auth', kind: 'user_goal', runId: 'plan', providers: ['claude'], recordedAt: new Date().toISOString() } })).rejects.toThrow('OAuth token has expired');
+  });
   it('disables every tool and never silently continues a planning call after the turn limit', async () => {
     queryCalls.length=0;
     scripts=[async function* () { yield init('planning-session'); yield {type:'result',is_error:true,errors:['Reached maximum number of turns (2)']}; }];
