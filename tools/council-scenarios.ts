@@ -266,6 +266,7 @@ try {
       await set("workspace", folder);
       await tick('input[name="planningProfile"][value="deep"]');
       await expect.poll(() => surface.eval(`return document.querySelector('[name="autoCouncil"]')?.checked`)).toBe(true);
+      assert.match((await texts("#automatic-summary"))[0]!, /Gemini gets up to 15 minutes per call/);
       if (t.mode === "opt-out") await tick('[name="autoCouncil"]', false);
       // Chosen each time, because the model of the last review is filled in.
       await set("claudeModel", t.fable ? "claude-fable-5-2" : "claude-opus-5-6");
@@ -294,6 +295,9 @@ try {
         const run = get(),
           c = run.council!;
         assert.equal(run.goal!.workspace, source.goal!.workspace);
+        assert.equal(run.goal!.council?.version, 2);
+        for (const attempt of c.attempts)
+          assert.equal(attempt.deadline - attempt.started, (attempt.role === "gemini" ? 15 : 6) * 60_000);
         assert.equal(run.goal!.planningModels?.claude?.model, t.fable ? "claude-fable-5-2" : "claude-opus-5-6");
         if (t.error) assert.match(c.reason!, t.error);
         assert.equal(c.attempts.length, t.expected[0] + t.expected[1]);

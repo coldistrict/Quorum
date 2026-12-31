@@ -3,6 +3,12 @@ import { useState } from "preact/hooks";
 import { SlidersHorizontal } from "lucide-preact";
 import {
   COUNCIL_ROUNDS,
+  CONNECTION_TEST_MINUTES,
+  COUNCIL_MINUTES,
+  NEW_COUNCIL_POLICY,
+  PRIMARY_MINUTES,
+  geminiMinutes,
+  type CouncilPolicy,
   councilBudget,
   getPlanningLimits,
   PLANNING_LENGTHS,
@@ -32,6 +38,15 @@ export function reviewKind(run: RunProjection): string {
 
 type LimitField = "perProvider" | "combined" | "maxDurationMinutes";
 type CustomLimits = Partial<Record<LimitField, string>>;
+
+export function CouncilLimits({ policy, rounds }: { policy: CouncilPolicy; rounds: number }) {
+  return <>
+    Subscription only · up to {councilBudget(rounds).combined} extra calls and {COUNCIL_MINUTES} minutes of work.
+    {" "}Gemini gets up to {geminiMinutes(policy)} minutes per call, Codex and Claude {PRIMARY_MINUTES} each.
+    {" "}Long calls use subscription allowance, can delay queued reviews and may shorten or block later checks.
+    {" "}A separate connection test can take up to {CONNECTION_TEST_MINUTES} minutes.
+  </>;
+}
 
 export function ReviewSettings({ projectKey, document, children }: {
   projectKey: string;
@@ -128,7 +143,7 @@ export function ReviewSettings({ projectKey, document, children }: {
               <br />
               Starting shares the brief, constraints, conditions, clarifications and agreed text with Google.
               The text may quote files. {appName} leaves out attachments and the private debate.
-              {" "}Subscription only · up to {councilBudget(COUNCIL_ROUNDS).combined} extra calls and 60 minutes of work, usually far less, plus one connection test if needed.
+              {" "}<CouncilLimits policy={NEW_COUNCIL_POLICY} rounds={COUNCIL_ROUNDS} />
             </> : "Codex and Claude will finish the review without sending anything to Gemini."}
           </small>
         </div>

@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  CONNECTION_TEST_MINUTES,
   GEMINI_GATES as gates,
   type CouncilSelection,
   type CriticPort,
@@ -69,13 +70,13 @@ async function emptyWorkspace<T>(work: (cwd: string) => Promise<T>) {
     await rm(cwd, { recursive: true, force: true });
   }
 }
-async function verifyBinary(cwd: string) {
+async function verifyBinary(cwd: string, signal: AbortSignal) {
   if (process.platform !== "darwin" || process.arch !== "arm64" || !(await lstat(binary)).isFile())
     throw new Error("Unsupported runtime");
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(binary)) hash.update(chunk);
+  for await (const chunk of createReadStream(binary, { signal })) hash.update(chunk);
   if (hash.digest("hex") !== pin) throw new Error("Runtime changed");
-  const options = { cwd, env: environment(), timeout: 10_000, maxBuffer: 8192 };
+  const options = { cwd, env: environment(), timeout: 10_000, maxBuffer: 8192, signal };
   await invokeMetadata(
     "/usr/bin/codesign",
     ["--verify", "--strict", "-R=anchor apple generic and certificate leaf[subject.OU] = EQHXZ8M8AV", binary],
@@ -142,7 +143,10 @@ const controls = [
   "--log-file",
   "/dev/null"
 ];
-const deadline = () => AbortSignal.timeout(30000);
+function probeDeadline(signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(30_000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 
 async function optionalStat(path: string) {
   try {
@@ -289,7 +293,7 @@ export function bindingFor(
   return digest({ account, tier, effort, profile, pin, flags, controls, model: model(effort) });
 }
 
-async function nativeSession(effort: Effort, signal: AbortSignal, send?: { binding: string; task: string }) {
+async function nativeSession(effort: Effort, signal: AbortSignal, send?: { binding: string; task: string; expires: number }) {
   const proof: GoogleEvidence = {
     clean: !Object.keys(process.env).some(
       (k) =>
@@ -303,7 +307,7 @@ async function nativeSession(effort: Effort, signal: AbortSignal, send?: { bindi
   let phase = "runtime checks";
   try {
     await emptyWorkspace(async (cwd) => {
-      await verifyBinary(cwd);
+      await verifyBinary(cwd, signal);
       proof.pinned = true;
       if (!proof.clean) return;
       proof.isolation = await cleanContext(homedir());
@@ -364,6 +368,8 @@ async function nativeSession(effort: Effort, signal: AbortSignal, send?: { bindi
             signal.throwIfAborted();
             const input = JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n";
             assertSafe(!failed && Buffer.byteLength(input) <= 1100000);
+            // Sleep or a busy event loop can delay delivery of an abort.
+            if (send) assertSafe(Date.now() < send.expires);
             child.stdin.write(input);
             for (;;) {
               const line = await lines.next();
@@ -460,14 +466,14 @@ async function nativeSession(effort: Effort, signal: AbortSignal, send?: { bindi
   return { proof, output };
 }
 interface Runtime {
-  probe(effort: Effort): Promise<GoogleEvidence>;
-  agent(task: string, effort: Effort, signal: AbortSignal, binding: string): Promise<string>;
+  probe(effort: Effort, signal?: AbortSignal): Promise<GoogleEvidence>;
+  agent(task: string, effort: Effort, signal: AbortSignal, binding: string, expires: number): Promise<string>;
 }
-async function officialEvidence(effort: Effort) {
-  return (await nativeSession(effort, deadline())).proof;
+async function officialEvidence(effort: Effort, signal?: AbortSignal) {
+  return (await nativeSession(effort, probeDeadline(signal))).proof;
 }
-async function officialAgent(task: string, effort: Effort, signal: AbortSignal, binding: string) {
-  const reply = await nativeSession(effort, signal, { task, binding });
+async function officialAgent(task: string, effort: Effort, signal: AbortSignal, binding: string, expires: number) {
+  const reply = await nativeSession(effort, signal, { task, binding, expires });
   assertSafe(reply.proof.binding === binding && reply.output.trim());
   return reply.output;
 }
@@ -481,9 +487,11 @@ export function guardedCritic(
   const used = new Set<string>();
   const active = new Map<Effort, string>();
   const testing = new Set<string>();
-  const inspect = async (effort: Effort) => {
+  const inspect = async (effort: Effort, signal?: AbortSignal) => {
     assertSafe(effort === "high" || effort === "xhigh");
-    const evidence = await runtime.probe(effort);
+    signal?.throwIfAborted();
+    const evidence = await runtime.probe(effort, signal);
+    signal?.throwIfAborted();
     const blockers = googleBlockers(evidence);
     if (!evidence.binding)
       blockers.push(
@@ -503,9 +511,11 @@ export function guardedCritic(
     effort: Effort,
     fingerprint: string,
     signal: AbortSignal,
+    expires: number,
     synthetic: boolean
   ) {
-    const current = await inspect(effort);
+    assertSafe(Number.isSafeInteger(expires) && Date.now() < expires);
+    const current = await inspect(effort, signal);
     signal.throwIfAborted();
     assertSafe(
       !current.blockers.length &&
@@ -513,9 +523,9 @@ export function guardedCritic(
         (synthetic ? task === syntheticTask : current.synthetic?.passed) &&
         Buffer.byteLength(task) <= 512 * 1024
     );
-    assertSafe(current.binding);
+    assertSafe(current.binding && Date.now() < expires);
     try {
-      const output = await runtime.agent(task, effort, signal, current.binding);
+      const output = await runtime.agent(task, effort, signal, current.binding, expires);
       signal.throwIfAborted();
       assertSafe(output.trim() && Buffer.byteLength(output) <= 65536);
       // NeonSession validated the active model and effort in ACP session settings.
@@ -527,8 +537,13 @@ export function guardedCritic(
     }
   }
   return {
-    async inspect(effort) {
-      const { binding, ...info } = await inspect(effort);
+    cachedProof(effort) {
+      const fingerprint = active.get(effort);
+      const synthetic = fingerprint && proofs.get(fingerprint);
+      return fingerprint && synthetic && synthetic.passed ? { fingerprint, blockers: [], synthetic } : undefined;
+    },
+    async inspect(effort, signal) {
+      const { binding, ...info } = await inspect(effort, signal);
       return info;
     },
     async synthetic(effort, fingerprint, signal) {
@@ -546,8 +561,9 @@ export function guardedCritic(
           effort,
           fingerprint,
           signal
-            ? AbortSignal.any([signal, AbortSignal.timeout(ATTEMPT_TIMEOUT)])
-            : AbortSignal.timeout(ATTEMPT_TIMEOUT),
+            ? AbortSignal.any([signal, AbortSignal.timeout(CONNECTION_TEST_MS)])
+            : AbortSignal.timeout(CONNECTION_TEST_MS),
+          Date.now() + CONNECTION_TEST_MS,
           true
         );
         assertSafe(digest(councilJson(reply.output, 65536)) === digest({ check: "neon" }));
@@ -557,10 +573,10 @@ export function guardedCritic(
         record?.(result);
         if (active.get(effort) === fingerprint) proofs.set(fingerprint, result);
       }
-      const { binding, ...info } = await inspect(effort);
+      const { binding, ...info } = await inspect(effort, signal);
       return info;
     },
-    async call(packet, attemptId, signal) {
+    async call(packet, attemptId, signal, expires) {
       assertSafe(
         packet.route === "automatic" &&
           packet.model === model(packet.effort) &&
@@ -568,11 +584,11 @@ export function guardedCritic(
           !used.has(attemptId)
       );
       used.add(attemptId);
-      return dispatch(packet.message, packet.effort, packet.readiness, signal, false);
+      return dispatch(packet.message, packet.effort, packet.readiness, signal, expires, false);
     }
   };
 }
-const ATTEMPT_TIMEOUT = 360000;
+const CONNECTION_TEST_MS = CONNECTION_TEST_MINUTES * 60_000;
 export function antigravity(
   record?: (result: NonNullable<CriticReadiness["synthetic"]>) => void,
   installed?: string

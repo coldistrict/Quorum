@@ -1,13 +1,17 @@
 import {
+  COUNCIL_MINUTES,
+  PRIMARY_MINUTES,
   GEMINI_GATES,
   PROVIDER_ROLES,
   askedFindings,
   councilBudget,
   effectivePlanning,
+  geminiMinutes,
   openPoints,
   reviewsForDocument,
   roundAttempts,
   type CouncilAttempt,
+  type CouncilPolicy,
   type CouncilPreview,
   type CouncilProjection,
   type CouncilStage,
@@ -27,6 +31,7 @@ import { assessDocument, documentDigest, validateDocument, validateReview } from
 import {
   bounded,
   councilPacket,
+  councilSource,
   criticReply,
   exactRows,
   fields,
@@ -34,8 +39,24 @@ import {
   safeText
 } from "./council-packet.ts";
 
-export const COUNCIL_MS = 60 * 60_000;
-export const ATTEMPT_MS = 6 * 60_000;
+export const COUNCIL_MS = COUNCIL_MINUTES * 60_000;
+const LEGACY_ATTEMPT_MS = 6 * 60_000;
+
+/** Use the immutable policy and stage, never a provider-supplied timeout. */
+export function councilDeadline(policy: CouncilPolicy, stage: CouncilStage, started: number, usedMs: number) {
+  check(policy === 1 || policy === 2, "Invalid Council policy");
+  check(Object.hasOwn(reserve, stage) && Number.isSafeInteger(started), "Invalid Council attempt");
+  check(Number.isSafeInteger(usedMs) && usedMs >= 0 && usedMs < COUNCIL_MS, "Council time allowance exhausted");
+  const minutes = councilRole(stage) === "gemini" ? geminiMinutes(policy) : PRIMARY_MINUTES;
+  const cap = policy === 1 ? LEGACY_ATTEMPT_MS : minutes * 60_000;
+  const deadline = started + Math.min(cap, COUNCIL_MS - usedMs);
+  check(Number.isSafeInteger(deadline), "Invalid Council deadline");
+  return deadline;
+}
+
+export function withinDeadline(policy: CouncilPolicy, now: number, deadline: number) {
+  return policy === 1 ? now <= deadline : now < deadline;
+}
 export const councilId = (runId: string, revision: string) =>
   "run_" + digest({ runId, revision, workflow: "council" });
 
@@ -86,12 +107,7 @@ export function councilOrigin(source: RunProjection, createdAt: string) {
   const calls = councilBudget(parent.autoCouncil?.rounds);
   const base = {
     workflow: "council" as const,
-    council: {
-      version: 1 as const,
-      runId: source.runId,
-      revision: doc.revision,
-      contextVersion: p.answers.length
-    },
+    council: councilSource(parent, doc.revision, p.answers.length),
     planningProfile: "deep" as const,
     planningModels: models,
     ...(parent.autoCouncil ? { autoCouncil: parent.autoCouncil } : {}),
@@ -107,7 +123,7 @@ export function councilOrigin(source: RunProjection, createdAt: string) {
       network: "off" as const,
       permissionPreset: "read_only" as const
     },
-    stopConditions: { maxDurationMinutes: 60 },
+    stopConditions: { maxDurationMinutes: COUNCIL_MINUTES },
     usefulWorkBudget: { perMaterialChallenge: 0, perProvider: calls.codex, combined: calls.combined }
   };
   const goal: GoalPacket = { ...base, runId, id: "goal_" + runId, createdAt, digest: digest(base) };
@@ -433,7 +449,7 @@ function result(run: RunProjection, event: StoredEvent, a: CouncilAttempt) {
     a.usageComplete = p.usageComplete;
   }
   if (p.status === "ok") {
-    check(Date.parse(event.ts) <= a.deadline, "Council deadline elapsed");
+    check(withinDeadline(run.goal!.council!.version, Date.parse(event.ts), a.deadline), "Council deadline elapsed");
     if (a.role === "gemini") receive(run, p.output);
     else primaryResult(run, a, p.output, event.ts);
     return;
@@ -468,9 +484,11 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
     check(
       event.actor === (automatic ? "coordinator" : "user") &&
         !run.goal &&
-        p.goal.council.version === 1 &&
+        (p.goal.council.version === 1 || p.goal.council.version === 2) &&
         p.goal.workflow === "council"
     );
+    const { id, runId, createdAt, digest: savedDigest, ...base } = p.goal;
+    check(digest(base) === savedDigest, "Invalid Council goal digest");
     run.goal = p.goal;
     run.council = {
       ...(automatic ? { automatic: true as const } : {}),
@@ -553,6 +571,8 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
         break;
       case "council_claimed": {
         fields(p, "stage role id started deadline status");
+        const policy = run.goal!.council!.version;
+        const claimed = Date.parse(event.ts);
         check(
           !c.paused &&
             c.stage !== "authorize" &&
@@ -561,9 +581,10 @@ export function applyCouncil(run: RunProjection, event: StoredEvent) {
             p.stage === c.stage &&
             p.role === councilRole(c.stage) &&
             Number.isSafeInteger(p.started) &&
-            p.started <= Date.parse(event.ts) &&
-            Date.parse(event.ts) - p.started < ATTEMPT_MS &&
-            p.deadline === p.started + Math.min(ATTEMPT_MS, COUNCIL_MS - c.usedMs) &&
+            p.started <= claimed &&
+            p.deadline === councilDeadline(policy, c.stage, p.started, c.usedMs) &&
+            // V1 permitted claims after a shortened window, but never dispatched them.
+            (policy === 1 ? claimed - p.started < LEGACY_ATTEMPT_MS : claimed < p.deadline) &&
             p.status === "active" &&
             /^attempt_[a-f0-9-]{36}$/.test(p.id) &&
             !c.attempts.some((x) => x.id === p.id),

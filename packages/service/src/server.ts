@@ -1,5 +1,5 @@
 import { antigravity } from "@collab/adapters";
-import { answerMarkdown, BUILD_APPS, buildPrompt, effectivePlanning, outlineRun, type BuildApp, type CriticPort, type FolderPurpose } from "@collab/contracts";
+import { answerMarkdown, BUILD_APPS, buildPrompt, COUNCIL_DISCLOSURE_HEADER, effectivePlanning, outlineRun, type BuildApp, type CriticPort, type FolderPurpose } from "@collab/contracts";
 import { councilId, fields } from "@collab/kernel";
 import { chosenFolder, fileTitle, PreferenceStore, writeAnswer } from "./answers.ts";
 import { buildLink, openDesktopStep, openLink, revealInFinder } from "./desktop.ts";
@@ -706,7 +706,7 @@ export function createCollabServer(options: CollabServerOptions) {
       if (request.method === "POST" && url.pathname === "/api/runs") {
         sessionFor(request, true);
         const input = (await readBody(request)) as CreateRunInput;
-        const runId = coordinator.createRun(input);
+        const runId = coordinator.createRun(input, false, request.headers[COUNCIL_DISCLOSURE_HEADER]);
         // Let the run reach the queue, so the reply says whether it is waiting.
         await null;
         publish(runId);
@@ -720,7 +720,7 @@ export function createCollabServer(options: CollabServerOptions) {
         const action = councilMatch[2];
         const body = await readBody(request, action === "import" ? 410_000 : 16_384);
         const runner = coordinator.council;
-        if (action === "preview") return json(response,200,await runner.preview(id,body));
+        if (action === "preview") return json(response,200,await runner.preview(id,body,request.headers[COUNCIL_DISCLOSURE_HEADER] ?? "1"));
         if (action === "inspect") {
           fields(body,"effort");
           return json(response,200,await runner.inspect(id,body.effort));

@@ -7,8 +7,19 @@ import type {
   RunProjection
 } from "./index.ts";
 
+/** Change only new admissions on rollback. Saved goals always select their own policy. */
+export type CouncilPolicy = 1 | 2;
+export const NEW_COUNCIL_POLICY: CouncilPolicy = 2;
+export const COUNCIL_DISCLOSURE_HEADER = "x-quorum-council-policy";
+export const COUNCIL_MINUTES = 60;
+export const PRIMARY_MINUTES = 6;
+export const CONNECTION_TEST_MINUTES = 6;
+export function geminiMinutes(policy: CouncilPolicy) {
+  return policy === 2 ? 15 : 6;
+}
+
 export interface CouncilSource {
-  version: 1;
+  version: CouncilPolicy;
   runId: string;
   revision: string;
   contextVersion: number;
@@ -344,7 +355,9 @@ export interface CriticReadiness {
   synthetic?: { at: string; model: string; runtime: string; passed: boolean };
 }
 export interface CriticPort {
-  inspect(effort: CouncilSelection["effort"]): Promise<CriticReadiness>;
+  /** A previously tested binding can identify the packet. It never authorizes a send. */
+  cachedProof?(effort: CouncilSelection["effort"]): CriticReadiness | undefined;
+  inspect(effort: CouncilSelection["effort"], signal?: AbortSignal): Promise<CriticReadiness>;
   synthetic(
     effort: CouncilSelection["effort"],
     fingerprint: string,
@@ -353,6 +366,7 @@ export interface CriticPort {
   call(
     packet: CouncilPreview,
     attemptId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    deadline: number
   ): Promise<{ output: string; identity: PlanningCallIdentity }>;
 }

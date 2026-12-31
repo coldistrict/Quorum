@@ -10,6 +10,7 @@ import {
   lengthOf,
   MAX_DOCUMENT_CHARACTERS,
   MIN_COMBINED_PLANNING_CALLS,
+  NEW_COUNCIL_POLICY,
   MIN_PLANNING_CALLS_PER_PROVIDER,
   MORE_TIME_MINUTES,
   PLANNING_EFFORTS,
@@ -177,7 +178,7 @@ export class Coordinator {
     this.recoverPersistedWaits();
   }
 
-  createRun(input: CreateRunInput, deferExecution = false): string {
+  createRun(input: CreateRunInput, deferExecution = false, disclosure?: string | string[]): string {
     if (input && Object.hasOwn(input,"council")) throw new Error("USE_COUNCIL_PREVIEW");
     if (typeof input?.goal !== "string" || !input.goal.trim()) throw new Error("GOAL_REQUIRED");
     const workflow = input.workflow ?? (input.mode === 'fake' ? 'execution' : 'planning');
@@ -216,6 +217,12 @@ export class Coordinator {
     if (input.autoCouncil !== undefined && (planningProfile !== "deep" ||
         (input.mode ?? "real") !== "real" || !isAutoCouncil(input.autoCouncil))) {
       throw new Error("INVALID_AUTOMATIC_COUNCIL");
+    }
+    // The body stays compatible with old clients. A tab showing the old limits
+    // must never opt into the longer window just because the service changed.
+    if (input.autoCouncil && disclosure !== undefined && disclosure !== "1" &&
+        !(disclosure === "2" && NEW_COUNCIL_POLICY === 2)) {
+      throw new Error("STALE_COUNCIL_DISCLOSURE");
     }
     const limits = planningProfile && getPlanningLimits(planningProfile);
     const maximum = PLANNING_PROFILES.deep;
@@ -339,6 +346,7 @@ export class Coordinator {
       ...(input.unattended ? { unattended: true } : {}),
       ...(document ? { document } : {}),
       ...(input.autoCouncil ? { autoCouncil: input.autoCouncil } : {}),
+      ...(input.autoCouncil && disclosure === "2" ? { councilPolicy: 2 as const } : {}),
       ...(project && input.keepStageThreads === true ? {keepStageThreads: true} : {}),
       goal: redactSecrets(input.goal.trim()),
       workspace,

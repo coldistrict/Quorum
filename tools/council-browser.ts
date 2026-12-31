@@ -87,6 +87,7 @@ try {
   assert.deepEqual(checked, ["xhigh"]);
   await expect(page.getByLabel("Exact disclosure")).toHaveValue(/"phase":"critique"/);
   const approve = btn("Approve limits and send once");
+  await expect(page.getByText(/Gemini gets up to 15 minutes per call/)).toBeVisible();
   offline = true;
   await approve.click();
   await expect(page.getByRole("alert").filter({ hasText: "Fixture is offline" })).toBeVisible();
@@ -106,6 +107,8 @@ try {
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.message, first);
   assert.equal(sent[0]!.effort, "xhigh");
+  await expect(page.locator(".council-log").getByText("Time reserved · 15m 00s", { exact: true })).toBeVisible();
+  await expect(page.locator(".gemini-history")).toContainText("Time reserved · 15m 00s");
   assert.equal(calls.length, 0);
   await page.reload();
   await authorize.click();
@@ -178,6 +181,7 @@ try {
   await expect(auto).toHaveCount(0);
   await page.getByRole("radio", { name: "Deep review" }).check();
   await expect(auto).toBeChecked();
+  await expect(page.locator("#automatic-summary")).toContainText("Gemini gets up to 15 minutes per call");
   await expect(page.getByLabel("Gemini Neon effort", { exact: true })).toHaveValue("high");
   await fit(320);
   await fit(1440);
@@ -200,6 +204,7 @@ try {
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "rounds.png"), fullPage: true });
   const child = app.store.projection(new URL(page.url()).searchParams.get("run")!);
   assert.equal(child.council?.automatic, true);
+  assert.equal(child.goal?.council?.version, 2);
   assert.equal(child.goal?.planningModels?.claude?.model, "claude-fable-5-2");
   assert.equal(child.council?.attempts.length, 13);
   assert.equal(child.council?.packets.final?.effort, "high");

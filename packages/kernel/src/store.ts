@@ -647,6 +647,10 @@ export class EventStore {
     if (command.type === "goal_set") {
       if (projection.goal) throw new KernelError("INVALID_STATE", "Goal Packet is immutable");
       const goal = opening;
+      if (goal?.councilPolicy !== undefined && (goal.councilPolicy !== 2 ||
+          goal.workflow !== "planning" || !goal.autoCouncil)) {
+        throw new KernelError("INVALID_EVENT", "Invalid Council deadline policy");
+      }
       if (goal?.autoCouncil !== undefined && (!isAutoCouncil(goal.autoCouncil) ||
           goal.planningProfile !== "deep" || !["planning", "council"].includes(goal.workflow ?? "") ||
           goal.authority.permissionPreset !== "read_only")) {
@@ -657,6 +661,7 @@ export class EventStore {
         ...(goal.workflow ? { workflow: goal.workflow, projectContext: goal.projectContext ?? null } : {}),
         ...(goal.projectName !== undefined ? { projectName: goal.projectName } : {}),
         ...(goal.autoCouncil ? { autoCouncil: goal.autoCouncil } : {}),
+        ...(goal.councilPolicy ? { councilPolicy: goal.councilPolicy } : {}),
         ...(goal.keepStageThreads !== undefined ? { keepStageThreads: goal.keepStageThreads } : {}),
         ...(goal.continuation ? { continuation: goal.continuation } : {}),
         ...(goal.council ? { council: goal.council } : {}),

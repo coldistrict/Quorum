@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { COUNCIL_DISCLOSURE_HEADER, type CouncilPolicy } from "@collab/contracts";
 import { desktop, renewDesktopSession, sessionEnded } from "./desktop.ts";
 import { bootstrap, waitForStream, withSessionLock } from "./session.ts";
 
@@ -13,6 +14,7 @@ export async function read<T>(path: string, failure: string): Promise<T> {
   return response.json();
 }
 
+type PostOptions = Pick<RequestInit, "keepalive"> & { councilDisclosure?: CouncilPolicy };
 interface Options {
   /** Reads everything again, at the start and after each reconnection. */
   load: () => Promise<void>;
@@ -26,7 +28,7 @@ export interface Connection {
   ready: boolean;
   connected: boolean;
   get: <T>(path: string, failure: string) => Promise<T>;
-  post: (path: string, payload?: unknown, init?: Pick<RequestInit, "keepalive">) => Promise<Response>;
+  post: (path: string, payload?: unknown, init?: PostOptions) => Promise<Response>;
   reconnect: () => void;
 }
 
@@ -166,13 +168,16 @@ function connect(
   // A second tab can rotate the shared HttpOnly cookie. Only retry when the
   // service explicitly rejected CSRF before dispatch. A lost reply may mean
   // an action already ran, so never replay it after a network failure.
-  async function post(path: string, payload: unknown = {}, init: Pick<RequestInit, "keepalive"> = {}): Promise<Response> {
+  async function post(path: string, payload: unknown = {}, { councilDisclosure, ...init }: PostOptions = {}): Promise<Response> {
     const body = JSON.stringify(payload);
     const send = () => fetch(path, {
       ...init,
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-Collab-CSRF": token },
+      headers: {
+        "Content-Type": "application/json", "X-Collab-CSRF": token,
+        ...(councilDisclosure ? { [COUNCIL_DISCLOSURE_HEADER]: String(councilDisclosure) } : {})
+      },
       body,
     });
     const response = await send();

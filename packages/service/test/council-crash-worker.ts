@@ -40,7 +40,7 @@ const id = coordinator.createRun({
   workflow: "planning",
   planningProfile: "deep",
   workspace: root
-});
+}, false, point.startsWith("auto-") && point !== "auto-source" ? "2" : undefined);
 if (point.startsWith("auto-")) await new Promise(() => setTimeout(() => process.exit(94), 5000));
 while (!store.projection(id).completedAt) await new Promise((resolve) => setTimeout(resolve, 5));
 store.appendListener = (event) => {

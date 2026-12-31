@@ -1,7 +1,13 @@
 import { appName } from "./desktop.ts";
+import type { Connection } from "./connection.ts";
+import { CouncilLimits } from "./review-settings.tsx";
 import { useEffect, useState } from "preact/hooks";
 import {
   COUNCIL_ROUNDS,
+  COUNCIL_MINUTES,
+  NEW_COUNCIL_POLICY,
+  PRIMARY_MINUTES,
+  geminiMinutes,
   councilBudget,
   effectivePlanning,
   openPoints,
@@ -25,6 +31,12 @@ const STAGE_NAME: Record<string, string> = {
 };
 
 const spent = (ms: number) => ms > 0 && ms < 60_000 ? "<1" : String(Math.ceil(ms / 60_000));
+
+function reservation(run: RunProjection, attempt: CouncilAttempt) {
+  const limit = attempt.role === "gemini" ? geminiMinutes(run.goal!.council!.version) : PRIMARY_MINUTES;
+  const duration = attempt.deadline - attempt.started;
+  return seconds(duration) + (duration < limit * 60_000 ? " (remaining Council time)" : "");
+}
 
 /** The words of the exchange as people would say them. */
 const WORD: Record<string, string> = { ok: "Completed", active: "Working", accept: "Accepted", reject: "Rejected" };
@@ -61,14 +73,14 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
   const c = run.council!;
   // A finished call is added when it ends, so count the one that is running.
   const running = run.completedAt ? undefined : c.attempts.find((a) => a.status === "active");
-  const used = useClock(() => spent(c.usedMs + (running ? Math.max(0, Date.now() - running.started) : 0)), 5000);
+  const used = useClock(() => spent(c.usedMs + (running ? Math.max(0, Math.min(Date.now(), running.deadline) - running.started) : 0)), 5000);
   return (
     <aside class={run.completedAt ? "activity-rail council council-done" : "activity-rail council"} aria-label="Council activity">
       <section class="card activity-card">
         <h3>Council activity</h3>
         <p role="status">{run.completedAt ? "" : run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
-        <small title="Checking the connection counts toward each call’s limit of six minutes. Time waiting for you does not count.">
-          {c.attempts.length} of {councilBudget(c.rounds).combined} calls · {used} of 60 min used
+        <small title="Each call includes its readiness check and is capped by the remaining budget. Waiting and the separate connection test are excluded.">
+          {c.attempts.length} of {councilBudget(c.rounds).combined} calls · {used} of {COUNCIL_MINUTES} min used
         </small>
         <ol class="council-log">
           {c.attempts.map((a, index) => (
@@ -85,6 +97,7 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
                     {" · "}<Timer start={a.started} />{" · "}stops by {formatClock(new Date(a.deadline).toISOString())}
                   </>}
               </p>
+              <small>Time reserved · {reservation(run, a)}</small>
               {a.identity && (
                 <small>
                   Sent {a.identity.model} · {effortLabel(a.identity.effort)}
@@ -152,7 +165,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
             </summary>
             <div>
               <small>
-                {packet.model} · {word(attempt.status)}
+                {packet.model} · {word(attempt.status)} · Time reserved · {reservation(run, attempt)}
               </small>
               <strong>Gemini response</strong>
               {findings ? (
@@ -319,12 +332,13 @@ function RoundFindings({ round: c, last }: { round: CouncilRound; last?: boolean
 interface Props {
   run: RunProjection;
   linked: RunProjection | undefined;
-  post: (path: string, payload?: unknown) => Promise<Response>;
+  post: Connection["post"];
   open: (run: RunProjection) => void;
   source: RunProjection | undefined;
 }
 export function CouncilPanel({ run, linked, post, open, source }: Props) {
   const c = run.council;
+  const policy = run.goal?.council?.version ?? NEW_COUNCIL_POLICY;
   const phase = c?.stage === "final" ? "final" : "critique";
   const packet = c?.packets[phase];
   const [expanded, setExpanded] = useState(false);
@@ -404,7 +418,8 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
     setBusy(true);
     setError("");
     try {
-      const response = await post("/api/runs/" + run.runId + "/council/" + name, payload);
+      const response = await post("/api/runs/" + run.runId + "/council/" + name, payload,
+        name === "preview" ? { councilDisclosure: policy } : {});
       const value = await response.json();
       if (!response.ok) throw new Error(value.error);
       if (name === "preview") setPreview(value);
@@ -521,8 +536,7 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
                 {projectName(run)} · Version {doc!.number} · Gemini Neon
               </p>
               <p>
-                Separate Council allowance of up to {councilBudget().combined} automated calls and 60 minutes of provider work, at most 6
-                minutes per attempt. Primary work needs separate permission.
+                <CouncilLimits policy={policy} rounds={1} /> Primary work needs separate permission.
               </p>
               <div class="council-actions">
                 <span>Automatic · Antigravity CLI</span>

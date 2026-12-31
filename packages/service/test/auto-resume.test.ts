@@ -39,8 +39,8 @@ function setup(lose: Point, deep = lose !== "first-call") {
       reach("gemini-test");
       return base.inspect(effort);
     },
-    async call(packet, attempt, signal) {
-      const reply = await base.call(packet, attempt, signal);
+    async call(packet, attempt, signal, deadline) {
+      const reply = await base.call(packet, attempt, signal, deadline);
       if (packet.phase === "critique") reach("critique");
       return reply;
     }

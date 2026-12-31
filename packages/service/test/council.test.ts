@@ -433,10 +433,12 @@ for (const point of [
         expect(sent.length + calls.length).toBe(0);
         if (point === "auto-lost") {
           expect(read().state).toBe("failed");
-          expect(c.attempts[0]).toMatchObject({ stage: "critique", status: "interrupted" });
+          expect(c.attempts[0]).toMatchObject({ stage: "critique", status: "interrupted", durationMs: 900_000 });
           expect(() => coord.council.authorize(id, read().seq)).toThrow();
           expect(sent).toHaveLength(0);
         } else if (point.startsWith("auto-")) {
+          // A pre-upgrade handoff delayed until restart keeps its original policy.
+          expect(read().goal!.council?.version).toBe(point === "auto-source" ? 1 : 2);
           expect(read().state).toBe("waiting_user");
           expect(c.paused).toBe(true);
           const seq = read().seq;
@@ -456,6 +458,8 @@ for (const point of [
             "final"
           ]);
           expect(effectivePlanning(read())?.documents[0]?.body).toBe(changedBody);
+          const final = read().council!.attempts.at(-1)!;
+          expect(final.deadline - final.started).toBe(point === "auto-source" ? 360_000 : 900_000);
           expect(store.verifyHashChain(id).ok).toBe(true);
         } else if (point === "before-claim") {
           expect(c.packets.critique).toBeUndefined();
@@ -464,7 +468,7 @@ for (const point of [
           expect(read().council!.packets.critique?.route).toBe("manual");
         } else if (point === "lost-google") {
           expect(read().state).toBe("failed");
-          expect(c.usedMs).toBe(360000);
+          expect(c.usedMs).toBe(900000);
           await expect(coord.council.preview(id, manual)).rejects.toThrow();
         } else {
           expect(c.attempts).toHaveLength(1);
@@ -671,7 +675,7 @@ it("does not send on readiness drift, forged synthetic consent or duplicated act
   const { CouncilRunner } = await import("../src/council-runner.ts");
   const f = await setup();
   const critic = fakeCritic(f.sent);
-  const synthetic = vi.fn(critic.inspect);
+  const synthetic = vi.fn((effort: CouncilSelection["effort"]) => critic.inspect(effort));
   const port = {
     ...critic,
     synthetic,

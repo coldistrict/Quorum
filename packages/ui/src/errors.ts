@@ -9,6 +9,7 @@ const ERROR_MESSAGES: Record<string, string> = {
     ? "Your session expired before this was sent. It has been renewed. Check history, then try again."
     : "Your session has expired. Reopen Duet to sign in again.",
   CSRF_REJECTED: "The browser session changed in another tab. Try again.",
+  STALE_COUNCIL_DISCLOSURE: "Council limits changed. Reload and review the current limits before starting.",
   INVALID_PLANNING_PROFILE: "Choose Quick, Standard or Deep review.",
   INVALID_WORK_BUDGET: `Choose whole numbers up to ${PLANNING_PROFILES.deep.perProvider} calls each and ${PLANNING_PROFILES.deep.maxCalls} combined.`,
   INVALID_MAX_DURATION_MINUTES: `Choose a whole number from 1 to ${PLANNING_PROFILES.deep.maxDurationMinutes} minutes.`,

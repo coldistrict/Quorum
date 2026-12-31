@@ -219,6 +219,8 @@ export interface GoalPacket {
   workflow?: "planning" | "execution" | "council";
   council?: import("./council.ts").CouncilSource;
   autoCouncil?: import("./council.ts").AutoCouncil;
+  /** On automatic Deep sources only. Absence preserves the original six-minute consent. */
+  councilPolicy?: 2;
   projectContext?: string | null;
   projectName?: string;
   keepStageThreads?: boolean;

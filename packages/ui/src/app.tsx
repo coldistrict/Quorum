@@ -10,7 +10,7 @@ import { DraftKeeper } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, humanize, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { COUNCIL_ROUNDS, REMEMBERED_CHOICES, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type Preferences, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { COUNCIL_ROUNDS, NEW_COUNCIL_POLICY, REMEMBERED_CHOICES, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type Preferences, type ProviderRole, type RunProjection } from "@collab/contracts";
 import { ActionDrawer } from "./actions.tsx";
 import { Composer, ComposerDialog, type ComposerProps } from "./composer.tsx";
 import { describeError } from "./errors.ts";
@@ -321,6 +321,7 @@ export function App() {
         .map((path) => path.trim())
         .filter(Boolean);
       const maxDurationMinutes = Number(form.get("maxDurationMinutes"));
+      const automatic = !legacyDemo && !document && form.get("planningProfile") === "deep" && form.has("autoCouncil");
       const response = await post("/api/runs", {
         goal: document ? brief : form.get("goal"),
         workflow: legacyDemo ? "execution" : "planning",
@@ -334,7 +335,7 @@ export function App() {
             planningLength: form.get("planningLength"),
           }),
           ...(form.has("unattended") ? { unattended: true } : {}),
-          ...(!document && form.get("planningProfile") === "deep" && form.has("autoCouncil")
+          ...(automatic
             ? { autoCouncil: { version: 1, effort: form.get("councilEffort"), rounds: COUNCIL_ROUNDS } } : {}),
           planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
@@ -366,7 +367,7 @@ export function App() {
             }
           : {}),
         mode: legacyDemo ? "fake" : "real",
-      });
+      }, automatic ? { councilDisclosure: NEW_COUNCIL_POLICY } : {});
       const body = await response.json();
       if (!response.ok) {
         setSubmitError(describeError(body.error, "Unable to start collaboration."));

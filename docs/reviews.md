@@ -38,7 +38,7 @@ These [defaults](../packages/contracts/src/index.ts) share a budget. A complete 
 
 When both providers work at once, elapsed work counts once. Time asleep or waiting for the user, memory or a queued review is excluded. Standard can offer **Extend budget** for a focused revision within the combined limit. **Keep partial result** saves an incomplete document when available.
 
-Automatic Council has a separate ceiling of 15 calls and 60 minutes, plus a possible connection test. Material findings allow up to two rounds of reconsideration. Gemini can disagree after both primary reviewers approve. Quorum keeps the last jointly approved version and lists open points.
+Automatic Council has a separate ceiling of 15 attempts and 60 minutes. New Gemini critiques and final checks get up to 15 minutes each. Codex and Claude get up to six minutes per Council attempt. The remaining budget can shorten any call. The optional six-minute connection exercise is separate. Material findings allow up to two rounds of reconsideration. Gemini can disagree after both primary reviewers approve. Quorum keeps the last jointly approved version and lists open points. See [Council costs and recovery](council.md#costs-and-recovery) for older reviews and interrupted attempts.
 
 ## Inspect and continue
 
