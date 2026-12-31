@@ -209,6 +209,13 @@ export class ClaudeAgentAdapter {
       result.trace.push(...diagnostics);
       if (!auth) { result.predicate = 'claude.auth_metadata_unavailable'; result.remedy = 'The official auth-status probe failed. Check the redacted diagnostics and retry; this does not establish a missing login.'; result.billing.blockingPredicate = result.predicate; result.billing.remedy = result.remedy; }
     }
+    if (result.predicate === "claude.subscription_limit_reached" || result.billing.route === "existing_credits") {
+      const resets = Object.values(usage?.rate_limits ?? {})
+        .filter((window: any) => window?.utilization >= 100)
+        .map((window: any) => Date.parse(window.resets_at));
+      if (resets.length && resets.every(t => Number.isSafeInteger(t) && t > Date.now()))
+        result.resetAt = Math.max(...resets);
+    }
     result.trace.push(...observed.trace);
     result.billing.proof.push(...observed.trace, ...diagnostics);
     this.billing = result.ok ? result.billing : null;

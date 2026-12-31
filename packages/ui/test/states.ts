@@ -83,6 +83,29 @@ const animations = (page: Page) => page.evaluate(() => document.getAnimations().
 }));
 const timers = (page: Page) => page.evaluate(() => [...(window as unknown as { liveTimers: Map<number, number> }).liveTimers.values()]);
 
+check("review check-ins leave the call running and stop only the chosen attempt", async ({ page, service, open }) => {
+  const run = bothDrafting();
+  const call = { id: "a2", role: "claude" as const, quiet: true, long: false, stopping: false };
+  run.waitingCalls = [call];
+  service.state.runs = [run];
+  const path = "/api/runs/" + run.runId + "/stop-call";
+  service.state.answer = (_, target) => target === path ? { body: run } : undefined;
+  await open();
+  const stop = page.getByRole("button", { name: "Stop this call" });
+  await expect(page.getByText("Claude · 15 minutes without visible progress")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel review", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Keep waiting" }).click();
+  await expect(stop).toHaveCount(0);
+  assert.equal(service.state.requests.filter(r => r.path === path).length, 0);
+  // Live check-ins are transient and do not increment the saved sequence.
+  call.long = true;
+  service.publish(run);
+  await expect(page.getByText("Claude · 30 minutes on this call")).toBeVisible();
+  await stop.click();
+  await expect.poll(() => service.state.requests.filter(r => r.path === path).map(r => r.body))
+    .toEqual([{ id: "a2" }]);
+});
+
 /* ---------- standing still ---------- */
 
 check("a waiting review and a finished one stand completely still", async ({ page, service, open }) => {

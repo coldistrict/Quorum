@@ -6,6 +6,7 @@ import {
   COUNCIL_ROUNDS,
   COUNCIL_MINUTES,
   NEW_COUNCIL_POLICY,
+  previewPolicy,
   PRIMARY_MINUTES,
   geminiMinutes,
   councilBudget,
@@ -33,9 +34,10 @@ const STAGE_NAME: Record<string, string> = {
 const spent = (ms: number) => ms > 0 && ms < 60_000 ? "<1" : String(Math.ceil(ms / 60_000));
 
 function reservation(run: RunProjection, attempt: CouncilAttempt) {
+  if (attempt.deadline === null) return run.council!.allowanceMs === null ? "No time limit" : "Shared active time limit";
   const limit = attempt.role === "gemini" ? geminiMinutes(run.goal!.council!.version) : PRIMARY_MINUTES;
   const duration = attempt.deadline - attempt.started;
-  return seconds(duration) + (duration < limit * 60_000 ? " (remaining Council time)" : "");
+  return "Time reserved · " + seconds(duration) + (duration < limit * 60_000 ? " (remaining Council time)" : "");
 }
 
 /** The words of the exchange as people would say them. */
@@ -73,14 +75,14 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
   const c = run.council!;
   // A finished call is added when it ends, so count the one that is running.
   const running = run.completedAt ? undefined : c.attempts.find((a) => a.status === "active");
-  const used = useClock(() => spent(c.usedMs + (running ? Math.max(0, Math.min(Date.now(), running.deadline) - running.started) : 0)), 5000);
+  const used = useClock(() => spent(c.usedMs + (running ? Math.max(0, Math.min(Date.now(), running.deadline ?? Infinity) - running.started) : 0)), 5000);
   return (
     <aside class={run.completedAt ? "activity-rail council council-done" : "activity-rail council"} aria-label="Council activity">
       <section class="card activity-card">
         <h3>Council activity</h3>
         <p role="status">{run.completedAt ? "" : run.waitingForMemory ? "Waiting for memory" : councilLabel(c)}</p>
-        <small title="Each call includes its readiness check and is capped by the remaining budget. Waiting and the separate connection test are excluded.">
-          {c.attempts.length} of {councilBudget(c.rounds).combined} calls · {used} of {COUNCIL_MINUTES} min used
+        <small title="Each call includes its readiness check. Waiting and the separate connection test are excluded.">
+          {c.attempts.length} of {councilBudget(c.rounds).combined} calls · {used}{c.allowanceMs === null ? " min used · No time limit" : " of " + (c.allowanceMs === undefined ? COUNCIL_MINUTES : spent(c.allowanceMs)) + " min used"}
         </small>
         <ol class="council-log">
           {c.attempts.map((a, index) => (
@@ -94,10 +96,10 @@ export function CouncilActivity({ run }: { run: RunProjection }) {
                 {word(a.status)}
                 {a.durationMs != null ? " · " + seconds(a.durationMs)
                   : a.status === "active" && !run.completedAt && <>
-                    {" · "}<Timer start={a.started} />{" · "}stops by {formatClock(new Date(a.deadline).toISOString())}
+                    {" · "}<Timer start={a.started} />{a.deadline !== null && " · stops by " + formatClock(new Date(a.deadline).toISOString())}
                   </>}
               </p>
-              <small>Time reserved · {reservation(run, a)}</small>
+              <small>{reservation(run, a)}</small>
               {a.identity && (
                 <small>
                   Sent {a.identity.model} · {effortLabel(a.identity.effort)}
@@ -165,7 +167,7 @@ function GeminiHistory({ run }: { run: RunProjection }) {
             </summary>
             <div>
               <small>
-                {packet.model} · {word(attempt.status)} · Time reserved · {reservation(run, attempt)}
+                {packet.model} · {word(attempt.status)} · {reservation(run, attempt)}
               </small>
               <strong>Gemini response</strong>
               {findings ? (
@@ -338,7 +340,7 @@ interface Props {
 }
 export function CouncilPanel({ run, linked, post, open, source }: Props) {
   const c = run.council;
-  const policy = run.goal?.council?.version ?? NEW_COUNCIL_POLICY;
+  const policy = previewPolicy(run.goal, NEW_COUNCIL_POLICY);
   const phase = c?.stage === "final" ? "final" : "critique";
   const packet = c?.packets[phase];
   const [expanded, setExpanded] = useState(false);
@@ -723,6 +725,9 @@ export function CouncilPanel({ run, linked, post, open, source }: Props) {
           )}
           {authorized && (
             <>
+              {c?.subscriptionPause && <p>Subscription allowance is unavailable.
+                {c.subscriptionPause.resetAt ? " Quorum will check again at " + new Date(c.subscriptionPause.resetAt).toLocaleString() + "." : " Use Resume saved work to recheck."}
+              </p>}
               {c?.automatic ? (
                 <p>
                   {c.stage === "critique"

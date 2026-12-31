@@ -1,12 +1,12 @@
 # Gemini Council in Quorum and Duet
 
-Quorum on Mac and Duet in the browser share the [Council runner](../packages/service/src/council-runner.ts). Council adds an independent Gemini Neon critique to a completed Deep answer. It has its own history entry and budget. The original answer, votes and export remain available. A changed brief or clarification needs a new primary review.
+Quorum on Mac and Duet in the browser share the [Council runner](../packages/service/src/council-runner.ts). Council adds an independent Gemini Neon critique to a completed Deep answer. It has its own history entry and call budget. The original answer, votes and export remain available. A changed brief or clarification needs a new primary review.
 
 ## Automatic review
 
-Select **Deep review**. Leave **Automatic Gemini review** enabled and choose **Start collaboration**. Neon defaults to High and also supports Extra High. The start action authorizes this review and its separate limits. Quick and Standard use only the original pair. A continuation makes its own selection.
+Select **Deep review**. Leave **Automatic Gemini review** enabled and choose **Start collaboration**. Neon defaults to High and also supports Extra High. The start action authorizes the additional calls. Quick and Standard use only the original pair. A continuation makes its own selection.
 
-An API caller can request the same workflow with `"autoCouncil": {"version": 1, "effort": "high", "rounds": 2}` (or `"xhigh"`) on a new real Deep planning request. Without `rounds` there is a single round. Omitting `autoCouncil` preserves the two-provider behavior. After showing the current limits, send the header `X-Quorum-Council-Policy: 2`. The request body stays at version 1. A missing header or a value of `1` keeps the original six-minute limits on automatic reviews. The service rejects unknown versions. For a preview, send the version shown for that Council. A stale disclosure requires a fresh preview.
+An API caller can request the same workflow with `"autoCouncil": {"version": 1, "effort": "high", "rounds": 2}` (or `"xhigh"`) on a new real Deep planning request. Without `rounds` there is a single round. Omitting `autoCouncil` preserves the two-provider behavior. After showing the current limits, send `X-Quorum-Council-Policy: 3` for every new planning request, including requests without automatic Council. Omit `stopConditions.maxDurationMinutes` for unlimited time. The autoCouncil body stays at version 1. Older clients retain their planning deadlines. A missing header or a value of `1` selects the original automatic Council policy. A value of `2` selects the second policy. The service rejects unknown versions. For a preview, send the version shown for that Council. A stale disclosure requires a fresh preview.
 
 - Once Codex and the chosen Claude model both approve the latest answer and all conditions are met, the app creates a linked Council entry. It follows the review automatically if you are watching the source. You can switch tasks, cancel the review or return to the source.
 - The app checks the Google CLI, model and subscription. If the current session needs a connection check, the app runs one fixed exercise with no project data. The first critique shares the brief, conditions, constraints, clarification questions and answers, and approved document. It omits attachments, project inventory and private discussion. Public prose can still contain names, paths and quoted file content. Turn automatic review off before starting if you need to inspect or withhold that text.
@@ -38,37 +38,28 @@ The project is determined by the source workspace, so different folders with the
 
 ## Costs and recovery
 
-New reviews share **60 minutes of Council provider work** across up to nine automated attempts for one round or 15 for two, including repairs. The initial Deep review has its own budget. The same limits apply whether you start automatically or approve a preview.
+New automatic and preview-approved Councils let Gemini, Claude and Codex finish by default. This includes the initial critique, independent responses, reconciliation, confirmations and each final check. Calls can use more subscription allowance and a stalled call can hold up other reviews indefinitely. The [15-minute silence warning and 30-minute check-in](reviews.md#limits) let you keep waiting, stop one call or cancel. Silence alone cannot establish that the provider has stalled.
 
-| Work | Limit |
-| --- | --- |
-| Gemini Neon High or Extra High, critique and each final check | 15 minutes per attempt |
-| Codex and Claude responses, Codex reconciliation and both confirmations | 6 minutes per attempt |
-| Fixed Gemini connection exercise | 6 minutes, separate from Council time and attempts |
+A chosen active time limit carries over from the original review. For example, if the reviewers used 18 of 20 active minutes, two remain for all Council stages together. The clock includes readiness checks inside a claimed attempt. At expiry Quorum requests cancellation, rejects late responses and stops dispatch. The last jointly approved answer remains available. Time waiting for approval, a queue slot, memory or subscription reset is excluded while no call is running.
 
-Each real attempt gets the smaller of its limit and the remaining Council time. The app records the reservation before checking readiness for that call. With 58 minutes used, a final check gets two minutes. If readiness takes one, only one remains for the provider. The app discards replies at or after expiry. An exhausted budget or missing required check stops the review. The last jointly approved answer remains available.
+The **fixed Gemini connection exercise** has a separate six-minute limit. It uses no project content and consumes no review attempts. Setup and metadata probes keep their shorter limits. Reviews with the same account, policy and effort can share a connection test. Cancelling a review stops a shared test only when no other review needs it.
 
-A clean result takes one Gemini call. Reaffirmation by both reviewers followed by a final check takes four total calls. A reconciliation with two fresh reviews takes seven. A second round takes up to six more. A longer call can use more subscription allowance and hold up queued reviews. Three 15-minute reservations would leave only 15 minutes for all other work. Even a one-round review can run short after repairs.
+A clean result takes one Gemini call. Reaffirmation and a final check take four total calls. Reconciliation with two fresh reviews takes seven. A second round adds up to six. The ceiling including repairs is nine attempts for one round or 15 for two. Each recorded claim counts even if a pre-send check blocks it. **Usage unknown** means no complete usage report was available.
 
-Waiting for permission, a queue slot or memory does not use provider time. Connection setup, preview checks and the fixed exercise are separate from the charged readiness check. Metadata probes retain their own shorter limits. Concurrent reviews using the same account, policy and effort can share a connection test. Cancelling a review only stops the shared test when no other review needs it.
-
-- If the app stops between Deep approval and the Gemini critique, the app restores the linked review in history. **Resume saved work** continues a paused review from the first unsent stage. Reopening a review by itself never sends a request.
-- Each recorded reservation counts as one attempt. A confirmed readiness failure or cancellation consumes elapsed time. A timeout or interruption consumes the entire reservation, even during readiness. **Usage unknown** means no complete usage report was available. Reserved time does not measure billed usage.
-- Each primary gets one recovery for malformed or interrupted work. **Approve charged recovery** authorizes another attempt after an interruption. When both reviewers agree, automatic review proceeds to the final Gemini check. Resuming may require a fresh connection test with no project data and the same account, policy and effort.
-- A Gemini critique or final check that may already have been sent is never repeated. An interruption during the connection test also stops that review. The last agreed answer remains available.
+- A verified subscription pause before dispatch can requeue unsent work at a known reset while the service stays open. Fresh checks must pass. No paid fallback is allowed.
+- **Resume saved work** continues paused, unsent stages. Reopening history sends nothing. Resuming may require a new connection test. Each primary has room for one repair of a malformed answer, subject to the shared call budget.
+- A stopped, interrupted or uncertain call receives no automatic replacement. A missing required reply stops dependent stages. Legacy reviews may offer **Approve charged recovery** for interrupted primary work. A Gemini message that may already have been sent is never resent.
 - **Cancel** ends the linked review. The app rejects late results. The same source version cannot be used for another critique after dispatch. Declining the final exchange preserves any already approved correction.
 - **Return to source** opens the unchanged Deep review. **Continue in project** from Council uses its last agreed answer if included. **Export Markdown** writes the agreed document and Council outcome along with the full local audit, including events, history and any provisional work. Keep the audit private.
 - Older manual exchanges keep their original packet, import screen and unverified status. The app never resends a previously exported phase.
 
-### Why 15 minutes
-
-A real High critique timed out at six minutes. A shorter follow-up finished in 3m 53s. These observations establish that the deadline cut off work. They cannot explain the provider latency or predict a success rate. Ten minutes would add four minutes. Fifteen allows 2.5 times the previous window while keeping any one call within a quarter of the hour. At 30 minutes two calls could consume the entire hour. There was no evidence that companion deadlines, connection checks, round caps or the total budget caused this cutoff.
-
 ### Compatibility and rollback
 
-Existing Councils and automatic Deep reviews authorized under the original policy retain their six-minute limit, including delayed handoffs and saved work. A new preview from an older eligible Deep answer uses the limits shown at that new consent. Activity and Gemini history show the actual reservation from each saved attempt.
+A High critique once timed out at six minutes. A shorter follow-up finished in 3m 53s. Neither observation explains the latency. Extending the cutoff to 15 minutes still leaves slower calls and final checks vulnerable to deadlines. Policy 3 makes the time limit optional across the whole review.
 
-The server records the policy in the automatic Deep goal digest and the Council source version. The source version also binds the preview reference. To roll back new admissions, set `NEW_COUNCIL_POLICY` in [the shared contract](../packages/contracts/src/council.ts) to `1` and rebuild both interfaces and the service together. Keep both readers and let active work finish first. Refresh open windows and renew unapproved previews. Admitted version 2 work retains its policy. Older binaries cannot replay a history containing version 2 Councils.
+Existing Councils and automatic handoffs keep the policy saved at admission. Policy 1 reserves up to six minutes per call. Policy 2 reserves up to 15 minutes for Gemini and six for Codex and Claude. Both have a separate 60-minute Council budget. An interruption or timeout consumes the full reservation. A fresh preview on an older eligible Deep answer uses the disclosed policy 2. Legacy activity and Gemini history retain the recorded deadlines.
+
+For rollback, finish active work first. Restore the previous admission defaults and matching time disclosures in both interfaces and the service together. Keep the versioned readers, active-time events and policy-specific handoff logic. Refresh open windows and renew outstanding previews. Older binaries cannot safely replay history containing policy 3 work.
 
 ## Antigravity requirements
 

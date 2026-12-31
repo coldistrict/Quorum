@@ -64,6 +64,8 @@ export function auditSpawnArgs(args: readonly string[]): string[] {
 }
 
 export interface PreflightResult {
+  /** Structured metadata about a blocked subscription. Never enforces or grants access. */
+  resetAt?: number;
   ok: boolean;
   provider: ProviderRole;
   trace: string[];

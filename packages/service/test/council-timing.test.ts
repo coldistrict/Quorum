@@ -82,7 +82,7 @@ function fixture() {
       const packet = council().packets[a.stage as "critique" | "final"]!;
       if (a.status !== "active" || a.deadline !== expires || packet.message !== task) throw Error("Missing claim");
       sent.push(a.stage);
-      windows.push(expires - Date.now());
+      windows.push(expires === null ? Infinity : expires - Date.now());
       signals.push(signal);
       await hooks.work(signal);
       return criticText(packet, hooks.clean ? { findings: [] } : {});
@@ -166,7 +166,7 @@ it.each([0, 1])("runs both real review phases past six minutes (automatic rounds
   expect(f.current().state).toBe("completed_consensus");
   expect(f.current().goal?.council?.version).toBe(2);
   expect(f.windows).toEqual([900_000, 900_000]);
-  expect(f.council().attempts.map(a => a.deadline - a.started)).toEqual([15,6,6,6,6,6,15].map(m => m * minute));
+  expect(f.council().attempts.map(a => a.deadline! - a.started)).toEqual([15,6,6,6,6,6,15].map(m => m * minute));
   expect(f.council().usedMs).toBe(21 * minute);
   expect(f.tests()).toBe(1);
   const before = f.events();
@@ -301,7 +301,7 @@ it("keeps the connection exercise separate and aborts it at six minutes", async 
 it.each([1, 2] as const)("requires a fresh unapproved preview across a policy change from v%i", async from => {
   admission.policy = from;
   const f = fixture();
-  await f.start(0);
+  await f.start(0, String(from));
   const p = await f.preview();
   admission.policy = from === 1 ? 2 : 1;
   await expect(f.consent(p)).rejects.toThrow(/expired or changed/);
@@ -350,8 +350,8 @@ it("keeps legacy equality on replay and rejects forged policy, roles, deadlines 
   const claim = events.find(e => e.type === "council_claimed")!;
   const result = events.find(e => e.type === "council_result")!;
   const attempt = claim.payload as CouncilAttempt;
-  expect(attempt.deadline - attempt.started).toBe(360_000);
-  result.ts = new Date(attempt.deadline).toISOString();
+  expect(attempt.deadline! - attempt.started).toBe(360_000);
+  result.ts = new Date(attempt.deadline!).toISOString();
   expect(replay(id, events).council!.usedMs).toBe(360_000);
   expect(() => replay(id, events.filter(e => e !== claim))).toThrow();
   for (const change of [{ deadline: attempt.started + 900_000 }, { role: "codex" }]) {

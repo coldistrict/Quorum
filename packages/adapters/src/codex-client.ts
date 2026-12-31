@@ -39,6 +39,7 @@ export interface CodexClientOptions {
   disabledFeatures?: readonly string[];
   configOverrides?: readonly string[];
   guard?: ModelStartGuard;
+  onProgress?: () => void;
   onNotification?: (message: JsonRpcMessage) => void;
   /** Recheck limits after asynchronous project and thread setup. */
   assertCanStart?: () => void;
@@ -97,7 +98,7 @@ export class CodexAppServerClient {
     {
       resolve: (value: any) => void;
       reject: (error: Error) => void;
-      timer: NodeJS.Timeout;
+      timer: NodeJS.Timeout | undefined;
       onTimeout: () => void;
       inactivityMs: number | null;
       capAt: number;
@@ -332,6 +333,14 @@ export class CodexAppServerClient {
           }
         : null,
     });
+    if (result.predicate === "codex.subscription_limit_reached_without_existing_credits" ||
+        result.billing.route === "existing_credits") {
+      const limits = limitsResult?.rateLimits;
+      const resets = [limits?.primary, limits?.secondary].filter(w => w?.usedPercent >= 100)
+        .map(w => w.resetsAt * 1000);
+      if (resets.length && resets.every(t => Number.isSafeInteger(t) && t > Date.now() && t < 8.64e15))
+        result.resetAt = Math.max(...resets);
+    }
     if (result.ok && result.billing.usage) {
       const currentCreditBalance =
         typeof limitsResult?.rateLimits?.credits?.balance === "string"
@@ -481,7 +490,7 @@ export class CodexAppServerClient {
     authorization: ModelAuthorization;
     threadId?: string;
     sandbox?: "read-only" | "workspace-write";
-    timeoutMs?: number;
+    timeoutMs?: number | null;
     /**
      * Adviser profile: read-only sandbox, the wake-time resolved default
      * model and effort, provider-side output schema, and a one-use bound
@@ -598,7 +607,8 @@ export class CodexAppServerClient {
         this.options.assertCanStart?.();
         completed = await this.waitForTurn(
           turnId,
-          input.timeoutMs ?? 10 * 60_000,
+          input.executionProfile === "planning" && input.timeoutMs === null
+            ? null : input.timeoutMs ?? 10 * 60_000,
           !isolated,
         );
       } catch (error) {
@@ -797,6 +807,9 @@ export class CodexAppServerClient {
   }
 
   private trackNotification(message: JsonRpcMessage): void {
+    if (this.activeTurn && message.params?.turnId === this.activeTurn.turnId &&
+        ["item/agentMessage/delta", "item/reasoning/summaryTextDelta"].includes(message.method ?? "") &&
+        typeof message.params.delta === "string" && message.params.delta.trim()) this.options.onProgress?.();
     if (message.method === "item/agentMessage/delta") {
       const turnId = String(message.params?.turnId ?? "");
       if (turnId) {
@@ -839,7 +852,7 @@ export class CodexAppServerClient {
    */
   private waitForTurn(
     turnId: string,
-    timeoutMs: number,
+    timeoutMs: number | null,
     inactivity = true,
   ): Promise<any> {
     const completed = this.completedTurns.get(turnId);
@@ -848,13 +861,13 @@ export class CodexAppServerClient {
       return Promise.resolve(completed);
     }
     return new Promise((resolve, reject) => {
-      const capMs = inactivity ? Math.max(timeoutMs, 60 * 60_000) : timeoutMs;
+      const capMs = inactivity ? Math.max(timeoutMs ?? 0, 60 * 60_000) : timeoutMs ?? 0;
       const onTimeout = () => {
         this.turnWaiters.delete(turnId);
         reject(new Error(`CODEX_TURN_TIMEOUT:${turnId}`));
       };
-      const timer = setTimeout(onTimeout, timeoutMs);
-      timer.unref();
+      const timer = timeoutMs === null ? undefined : setTimeout(onTimeout, timeoutMs);
+      timer?.unref();
       this.turnWaiters.set(turnId, {
         resolve,
         reject,

@@ -133,7 +133,7 @@ describe("private desktop access", () => {
 });
 
 describe("packaged defaults", () => {
-  it.each([undefined, "1", "2", "3", "2, 1"])("binds only a current automatic disclosure (%s)", async disclosure => {
+  it.each([undefined, "1", "2", "3", "4", "2, 1"])("binds only a current automatic disclosure (%s)", async disclosure => {
     const { app, port } = await start();
     const { headers } = await signIn(port, app.sessions.launchCapability());
     const reply = await call(port, "/api/runs", {
@@ -145,16 +145,16 @@ describe("packaged defaults", () => {
         councilPolicy: 2
       }
     });
-    if (disclosure && !["1", "2"].includes(disclosure)) {
+    if (disclosure && !["1", "2", "3"].includes(disclosure)) {
       expect(reply.status).toBe(400);
       expect(app.store.listRunIds()).toHaveLength(0);
       return;
     }
     expect(reply.status).toBe(201);
-    expect(reply.body.goal.councilPolicy).toBe(disclosure === "2" ? 2 : undefined);
+    expect(reply.body.goal.councilPolicy).toBe(disclosure === "3" ? 3 : disclosure === "2" ? 2 : undefined);
     await expect.poll(() => app.store.listRunIds().length).toBe(2);
     const id = app.store.listRunIds().find(id => id !== reply.body.runId)!;
-    expect(app.store.projection(id).goal!.council?.version).toBe(disclosure === "2" ? 2 : 1);
+    expect(app.store.projection(id).goal!.council?.version).toBe(Number(disclosure ?? 1));
   });
 
   it("disables only Gemini when its runtime is not set up", async () => {

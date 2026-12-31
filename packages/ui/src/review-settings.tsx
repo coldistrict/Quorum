@@ -12,7 +12,6 @@ import {
   councilBudget,
   getPlanningLimits,
   PLANNING_LENGTHS,
-  planningMinutes,
   MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
   PLANNING_FILE_BUDGET_BYTES,
@@ -40,6 +39,10 @@ type LimitField = "perProvider" | "combined" | "maxDurationMinutes";
 type CustomLimits = Partial<Record<LimitField, string>>;
 
 export function CouncilLimits({ policy, rounds }: { policy: CouncilPolicy; rounds: number }) {
+  if (policy === 3) return <>
+    Subscription only · up to {councilBudget(rounds).combined} extra calls. No per-answer cutoff.
+    Any active time limit you choose includes Council. The separate connection test can take up to {CONNECTION_TEST_MINUTES} minutes.
+  </>;
   return <>
     Subscription only · up to {councilBudget(rounds).combined} extra calls and {COUNCIL_MINUTES} minutes of work.
     {" "}Gemini gets up to {geminiMinutes(policy)} minutes per call, Codex and Claude {PRIMARY_MINUTES} each.
@@ -67,14 +70,14 @@ export function ReviewSettings({ projectKey, document, children }: {
   const defaults = {
     perProvider: limits.perProvider,
     combined: limits.maxCalls,
-    maxDurationMinutes: planningMinutes(profile, document ?? length),
+    maxDurationMinutes: "",
   };
   const value = (field: LimitField) => edits[profile]?.[field] ?? String(defaults[field]);
   const display = (field: LimitField) => value(field) || defaults[field];
   const numeric = (field: LimitField, min: number, max: number) => (
     <input
       name={field} type="number" min={min} max={max}
-      value={value(field)} placeholder={String(defaults[field])}
+      value={value(field)} placeholder={field === "maxDurationMinutes" ? "No limit" : String(defaults[field])}
       onInput={(event) => {
         const next = event.currentTarget.value;
         setEdits((prev) => ({ ...prev, [profile]: { ...prev[profile], [field]: next } }));
@@ -154,8 +157,7 @@ export function ReviewSettings({ projectKey, document, children }: {
           <span>Keep going without me</span>
         </label>
         <small id="unattended-summary">
-          Instead of asking you, the models decide and list what they decided. {appName} repeats a failed call once and keeps the
-          best result if it has to stop. Sign-in and billing problems still wait for you.
+          Instead of asking you, the models decide and list what they decided. A malformed reply can be corrected. Uncertain sends are never retried automatically. A silent call can block the queue indefinitely. Set an optional time limit below for unattended work.
         </small>
       </div>
       <details class="advanced-settings">
@@ -164,7 +166,7 @@ export function ReviewSettings({ projectKey, document, children }: {
           <SlidersHorizontal size={16} />
           <span class="limits-summary">
             <span>Context and limits</span>
-            <small>{display("perProvider")} calls each · {display("combined")} combined · {display("maxDurationMinutes")} min</small>
+            <small>{display("perProvider")} calls each · {display("combined")} combined · {display("maxDurationMinutes") ? display("maxDurationMinutes") + " min" : "No time limit"}</small>
           </span>
         </summary>
         <p class="settings-intro">
@@ -198,12 +200,13 @@ export function ReviewSettings({ projectKey, document, children }: {
               {numeric("combined", MIN_COMBINED_PLANNING_CALLS, caps.maxCalls)}
             </label>
             <label>
-              Total provider work (1–{caps.maxDurationMinutes} min)
-              {numeric("maxDurationMinutes", 1, caps.maxDurationMinutes)}
+              Active review time (optional, min)
+              {numeric("maxDurationMinutes", 1, 1440)}
             </label>
             <small class="settings-wide">
-              Both providers share the time limit across all calls. Blank fields use the defaults for {document ? "a document review" : reviewNames[profile]}.
-              Changing limits alone does not add challenge rounds.
+              Leave time blank to keep waiting. A limit of 1–1,440 minutes covers the entire review, including Council.
+              Parallel calls count once. Sleep, pauses and queue time are excluded.
+              Quorum checks in after 15 quiet minutes or 30 minutes on a call and keeps waiting unless you stop it.
             </small>
           </div>
           <label class="toggle-row settings-wide">

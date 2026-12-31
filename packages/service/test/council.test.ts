@@ -459,7 +459,7 @@ for (const point of [
           ]);
           expect(effectivePlanning(read())?.documents[0]?.body).toBe(changedBody);
           const final = read().council!.attempts.at(-1)!;
-          expect(final.deadline - final.started).toBe(point === "auto-source" ? 360_000 : 900_000);
+          expect(final.deadline! - final.started).toBe(point === "auto-source" ? 360_000 : 900_000);
           expect(store.verifyHashChain(id).ok).toBe(true);
         } else if (point === "before-claim") {
           expect(c.packets.critique).toBeUndefined();

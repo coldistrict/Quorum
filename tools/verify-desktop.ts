@@ -611,16 +611,15 @@ check("M6 the packaged Deep composer and service agree on Council deadlines", as
     await app.eval(page.typeGoal("Check Council timing"));
     await app.eval(`document.querySelector('[name=planningProfile][value=deep]').click(); return true`);
     await app.waitFor(`return document.querySelector('[name=autoCouncil]')?.checked &&
-      document.querySelector('#automatic-summary')?.textContent.includes('15 minutes per call')`, "the Council limits");
+      document.querySelector('#automatic-summary')?.textContent.includes('No per-answer cutoff')`, "the Council limits");
     await app.eval(page.submit);
     await app.waitFor(`return (await (await fetch('/api/runs')).json()).some(r => r.council && r.completedAt)`,
       "the final check", 60_000);
     const runs = await app.eval<import("@collab/contracts").RunProjection[]>(page.runs);
     const child = runs.find(r => r.council)!;
     assert.equal(child.state, "completed_consensus");
-    assert.equal(child.goal?.council?.version, 2);
-    assert.deepEqual(child.council!.attempts.map(a => a.deadline - a.started),
-      [15, 6, 6, 6, 6, 6, 15].map(minutes => minutes * 60_000));
+    assert.equal(child.goal?.council?.version, 3);
+    assert.deepEqual(child.council!.attempts.map(a => a.deadline), Array(7).fill(null));
     assert.deepEqual(box.dispatches().filter(call => call.role === "gemini").map(call => call.key),
       ["critique", "final"]);
   } finally {

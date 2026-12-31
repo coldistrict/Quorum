@@ -1,3 +1,4 @@
+import { LiveCalls, ResetQueue } from "./review-clock.ts";
 import type { ReviewSlot } from "./review-slot.ts";
 import type { MemoryHold } from "./memory-hold.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -156,6 +157,8 @@ interface PendingApproval {
 export class Coordinator {
   readonly queue: ReadyQueue;
   readonly council: CouncilRunner;
+  readonly live: LiveCalls;
+  private readonly resets = new ResetQueue();
   private readonly bridges = new Map<string, ApprovalBridge>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private planningRunner: PlanningRunner | null = null;
@@ -168,10 +171,13 @@ export class Coordinator {
     private readonly options: CoordinatorOptions,
   ) {
     this.queue = new ReadyQueue(store.db);
+    this.live = new LiveCalls(options.publish);
     this.council = new CouncilRunner(store,{
       codexBinary: options.codexBinary, ...(options.environment ? {environment:options.environment}:{}),
       publish:id => options.publish?.(id), admitWork:() => options.resourceState?.().admitHeavyWork ?? true,
       ...options.planning,
+      live: this.live,
+      resets: this.resets,
       ...(options.slot ? { slot: options.slot } : {}),
       ...(options.memory ? { memory: options.memory } : {})
     },options.critic);
@@ -220,8 +226,9 @@ export class Coordinator {
     }
     // The body stays compatible with old clients. A tab showing the old limits
     // must never opt into the longer window just because the service changed.
-    if (input.autoCouncil && disclosure !== undefined && disclosure !== "1" &&
-        !(disclosure === "2" && NEW_COUNCIL_POLICY === 2)) {
+    const activeTime = workflow === "planning" && disclosure === "3" && NEW_COUNCIL_POLICY === 3;
+    if (workflow === "planning" && disclosure !== undefined && disclosure !== "1" && !activeTime &&
+        !(disclosure === "2" && NEW_COUNCIL_POLICY >= 2)) {
       throw new Error("STALE_COUNCIL_DISCLOSURE");
     }
     const limits = planningProfile && getPlanningLimits(planningProfile);
@@ -240,9 +247,11 @@ export class Coordinator {
     if (limits && ((perProvider ?? limits.perProvider) < MIN_PLANNING_CALLS_PER_PROVIDER ||
         (combined ?? limits.maxCalls) < MIN_COMBINED_PLANNING_CALLS)) throw new Error('PLANNING_BUDGET_TOO_SMALL');
     const duration = input.stopConditions?.maxDurationMinutes;
-    const maxDurationMinutes = limits ? duration ?? planningMinutes(planningProfile, planningLength) : duration == null ? null : Number(duration);
+    const maxDurationMinutes = limits
+      ? duration ?? (activeTime ? null : planningMinutes(planningProfile, planningLength))
+      : duration == null ? null : Number(duration);
     if (maxDurationMinutes !== null && (!Number.isFinite(maxDurationMinutes) ||
-        maxDurationMinutes < 0.001 || maxDurationMinutes > (limits ? maximum.maxDurationMinutes : 1_440))) {
+        maxDurationMinutes < 0.001 || maxDurationMinutes > (limits && !activeTime ? maximum.maxDurationMinutes : 1_440))) {
       throw new Error("INVALID_MAX_DURATION_MINUTES");
     }
     const runId = `run_${randomUUID()}`;
@@ -346,7 +355,8 @@ export class Coordinator {
       ...(input.unattended ? { unattended: true } : {}),
       ...(document ? { document } : {}),
       ...(input.autoCouncil ? { autoCouncil: input.autoCouncil } : {}),
-      ...(input.autoCouncil && disclosure === "2" ? { councilPolicy: 2 as const } : {}),
+      ...(activeTime ? { councilPolicy: 3 as const }
+        : input.autoCouncil && disclosure === "2" ? { councilPolicy: 2 as const } : {}),
       ...(project && input.keepStageThreads === true ? {keepStageThreads: true} : {}),
       goal: redactSecrets(input.goal.trim()),
       workspace,
@@ -618,6 +628,8 @@ export class Coordinator {
     if (!projection.goal) throw new Error("RUN_NOT_FOUND");
     if (projection.completedAt) throw new Error("RUN_ALREADY_TERMINAL");
     this.options.memory?.release(runId);
+    this.resets.cancel(runId);
+    this.options.slot?.withdraw(runId);
     if (projection.goal.workflow === "council") return this.council.cancel(runId);
     await this.stopActiveRun(runId);
     const reconciled = this.store.projection(runId);
@@ -659,6 +671,7 @@ export class Coordinator {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.resets.close();
     this.options.slot?.close();
     await Promise.all([this.planningRunner?.close(), this.council.close()]);
   }
@@ -675,7 +688,10 @@ export class Coordinator {
       onMemoryPause: (id, cardId) => this.holdPlanning(id, cardId),
       onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message),
       onCallsEnded: id => this.releaseInputs(id),
+      onReset: id => { if (!this.shuttingDown) void this.runReal(id, true); },
       ...this.options.planning,
+      live: this.live,
+      resets: this.resets,
       ...(this.options.planningOnly ? { subscriptionOnly: true } : {}),
     });
   }
@@ -692,6 +708,7 @@ export class Coordinator {
     }
   }
   private async stopActiveRun(runId: string): Promise<void> {
+    this.resets.cancel(runId);
     this.releaseInputs(runId, 'User cancelled the run. Stop.');
     if (this.store.projection(runId).planning) { await this.planningRunner?.cancel(runId); return; }
     if (this.runnerPromise) {
@@ -789,6 +806,7 @@ export class Coordinator {
   }
 
   retryRealPreflight(runId: string): void {
+    this.resets.cancel(runId);
     if (this.store.projection(runId).goal?.workflow === "council") throw new Error("COUNCIL_REQUIRES_CONSENT");
     if (this.options.planningOnly && !this.store.projection(runId).planning) throw new Error("READ_ONLY_HISTORY");
     queueMicrotask(() => {

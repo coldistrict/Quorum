@@ -12,6 +12,14 @@ export class ReviewSlot {
   private readonly queue: Waiting[] = [];
   private holder: string | null = null;
   private closed = false;
+  since = 0;
+
+  withdraw(id: string) {
+    for (const entry of this.queue.filter(e => e.id === id)) {
+      this.queue.splice(this.queue.indexOf(entry), 1);
+      entry.drop();
+    }
+  }
 
   constructor(
     /** Called when a review starts or stops waiting. */
@@ -74,6 +82,8 @@ export class ReviewSlot {
     } else {
       this.holder = id;
     }
+    this.since = Date.now();
+    for (const entry of this.queue) this.changed(entry.id);
     this.turned(id);
     try {
       await this.prepare();

@@ -20,25 +20,32 @@ Choose **A document I have**, then paste the text or open a text or Markdown fil
 
 ## Answer length
 
-**Brief** allows up to 900 words. **Full plan** allows up to 4,000, and gives Quick 25 minutes and Standard 35 minutes of provider work. A full plan uses more of your allowance because every later stage reads it again.
+**Brief** allows up to 900 words. **Full plan** allows up to 4,000. A full plan can use more of your allowance because every later stage reads it again.
 
 ## Keep going without me
 
-By default a reviewer can stop and ask you one question at a time. With **Keep going without me**, the models never stop to ask. They choose the most sensible assumption and mark it, and the answer lists the choices that matter most under **Decided without you**. A failed call is repeated once after a short wait. If a limit is reached, the review ends with the best answer so far, and waits for you only if there is none yet. Problems with money, sign-in, usage limits or the chosen model always wait for you and are never retried. A question that is already open has a **Use your best judgement** button.
+By default a reviewer can pause to ask a question. With **Keep going without me**, reviewers make assumptions and list important choices under **Decided without you**. A malformed reply may prompt a correction. If delivery is uncertain, the review waits for you. Check the provider’s history before retrying. A replacement request can use allowance a second time.
 
 ## Limits
 
-| Mode | Challenge rounds | Automatic revisions | Calls per reviewer | Combined calls | Provider work |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Quick | 1 | 1 | 6 | 10 | 10 min |
-| Standard (default) | 1 | 1 | 9 | 16 | 12 min |
-| Deep review | Up to 10 | Up to 10 | 30 | 60 | 120 min |
+New reviews have **no default time limit** on an answer or the whole review. Quorum manages the timer locally. The reviewers do not receive a countdown. They can reason over the supplied material but cannot run experiments or look up new evidence. Independent provider limits and subscription windows still apply.
 
-These [defaults](../packages/contracts/src/index.ts) share a budget. A complete first pass takes seven calls. Each extra challenge round adds two. A revision with two reviews adds three. Clarifications, retries and rejected responses also consume calls. Deep can finish early if the reviewers agree, repeat their objections or are unlikely to have time for a full revision.
+Under **Context and limits**, leave **Active review time** blank or choose 1–1,440 minutes. A limit applies from the first active call through any [Council](council.md#costs-and-recovery) checks. Five minutes of overlapping work counts as five minutes. Silent calls count. Time in the queue, fully paused for input or memory, or with the service closed does not count. Quorum samples the clock every 15 seconds and treats gaps over a minute as sleep. Short sleeps may count and long scheduling delays may be skipped. A crash can lose the interval since the last checkpoint. Expiry cancels outstanding work and preserves completed answers.
 
-When both providers work at once, elapsed work counts once. Time asleep or waiting for the user, memory or a queued review is excluded. Standard can offer **Extend budget** for a focused revision within the combined limit. **Keep partial result** saves an incomplete document when available.
+- After **15 minutes without visible progress** on a call, Quorum warns you. Some providers give no updates until they finish. A call also gets a **30-minute check-in** even if it is active. Both leave the call running.
+- **Keep waiting** dismisses the check-in. **Stop this call** requests cancellation for that attempt alone. Independent work can finish. Steps that need the missing reply stop. **Cancel review** stops the whole review. Late answers are discarded. Cancellation cannot guarantee that a provider stops immediately or refunds usage.
+- An unlimited call can hold the queue indefinitely. Queued reviews show what is ahead of them. Cancel a queued review to withdraw it without disturbing the active one. When work ends or pauses with no running calls, the next review can start.
+- A subscription check can pause an unsent request. With a verified future reset and Quorum still open, the review can rejoin the queue for fresh checks. Otherwise check availability yourself before resuming. Quorum does not switch to paid credits.
 
-Automatic Council has a separate ceiling of 15 attempts and 60 minutes. New Gemini critiques and final checks get up to 15 minutes each. Codex and Claude get up to six minutes per Council attempt. The remaining budget can shorten any call. The optional six-minute connection exercise is separate. Material findings allow up to two rounds of reconsideration. Gemini can disagree after both primary reviewers approve. Quorum keeps the last jointly approved version and lists open points. See [Council costs and recovery](council.md#costs-and-recovery) for older reviews and interrupted attempts.
+| Mode | Challenge rounds | Automatic revisions | Calls per reviewer | Combined calls |
+| --- | ---: | ---: | ---: | ---: |
+| Quick | 1 | 1 | 6 | 10 |
+| Standard (default) | 1 | 1 | 9 | 16 |
+| Deep review | Up to 10 | Up to 10 | 30 | 60 |
+
+These [defaults](../packages/contracts/src/index.ts) share a call budget. A complete first pass takes seven calls. Each extra challenge round adds two. A revision with two reviews adds three. Clarifications, retries and rejected responses also consume calls. Deep can finish early if the reviewers agree or repeat their objections. Standard can offer **Extend budget** for a focused revision within the combined limit. **Keep partial result** saves an incomplete document when available.
+
+Automatic Council permits up to 15 more attempts across two rounds. Gemini can disagree after both primary reviewers approve. Quorum keeps the last jointly approved version and lists open points. The optional six-minute connection exercise is separate.
 
 ## Inspect and continue
 
@@ -58,7 +65,7 @@ The SQLite history contains events and saved views. Documents and exports live u
 
 Quorum queues reviews and normally runs independent pairs in parallel. Under memory pressure, the reviewers take turns. Critical pressure or less than 10% free memory can pause new calls. A memory hold can clear automatically after 30 seconds of acceptable readings, with longer waits after repeated pauses. Closing the window leaves work running. With permission, macOS can notify you when work stops or needs attention.
 
-After a quit or crash, reopening the app does not dispatch calls. Check **Needs attention**. **Retry collaboration** reuses completed stages. Interrupted calls can still consume allowance. In Council, **Resume saved work** continues unsent stages and **Approve charged recovery** explicitly authorizes a replacement primary attempt. A Gemini message that may have gone out is never silently resent. **Cancel** ends the review. Use the recovery actions only for interrupted or paused work.
+After a quit or crash, reopening the app does not dispatch calls. Check **Needs attention**. **Retry collaboration** reuses completed stages. Interrupted calls can still consume allowance. In Council, **Resume saved work** continues unsent stages and older reviews may offer **Approve charged recovery** for a replacement primary attempt. A Gemini message that may have gone out is never silently resent. **Cancel** ends the review. Use the recovery actions only for interrupted or paused work.
 
 To restore a verified backup, quit both apps. Run `node --import tsx tools/restore-backup.ts "/path/to/backup-folder"` from the checkout with the actual backup directory. The [restore tool](../tools/restore-backup.ts) identifies the original destination, checks for newer work and stops if it would be lost. Review its report before considering an override. Replaced data is set aside in `preserved/`.
 

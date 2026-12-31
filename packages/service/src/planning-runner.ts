@@ -1,3 +1,4 @@
+import { AwakeClock, ReviewClock, type LiveCalls } from "./review-clock.ts";
 import { projectTitle, verifyProjectFolder } from "./planning-project.ts";
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -30,6 +31,7 @@ export function codexCallMs(profile: PlanningProfile, length: PlanningLength): n
 const wordLimit = (goal: GoalPacket, options: PlanningOptions) =>
   options.outputWords ?? PLANNING_LENGTHS[goal.planningLength ?? 'brief'];
 export interface PlanningCall {
+  watch?: import("@collab/contracts").CallWatch;
   role: ProviderRole; phase: PlanningPhase; key: string; runId: string; prompt: string;
   sessionTitle?: string;
   projectName?: string;
@@ -49,7 +51,27 @@ export interface PlanningPort {
   call(input: PlanningCall): Promise<PlanningResponse>;
   close(): Promise<void>;
 }
+function resetTime(blocked: PreflightResult[]) {
+  return blocked.length && blocked.every(r => r.resetAt && Number.isSafeInteger(r.resetAt) &&
+    r.resetAt > Date.now() && r.resetAt < 8.64e15) ? Math.max(...blocked.map(r => r.resetAt!)) : null;
+}
+
+/** Constructed only by the trusted metadata check before any prompt is sent. */
+export class SubscriptionHold extends Error {
+  private constructor(readonly routes: Record<ProviderRole, PreflightResult>, readonly resetAt: number | null) {
+    super('SUBSCRIPTION_PAUSED_BEFORE_SEND');
+  }
+
+  static check(routes: Record<ProviderRole, PreflightResult>) {
+    const blocked = PROVIDER_ROLES.map(role => routes[role]).filter(r => !r.ok || r.billing.route !== 'subscription_allowance');
+    if (blocked.length && blocked.every(r => r.billing.route === 'existing_credits' || r.predicate?.includes('subscription_limit_reached')))
+      throw new SubscriptionHold(routes, resetTime(blocked));
+  }
+}
 export interface PlanningOptions {
+  live?: LiveCalls;
+  resets?: import("./review-clock.ts").ResetQueue;
+  onReset?: (id: string) => void;
   codexBinary: string;
   environment?: NodeJS.ProcessEnv;
   publish?: (runId: string) => void;
@@ -146,7 +168,7 @@ const NEEDS_PERSON = /^PLANNING_(MODEL|EFFORT)_UNAVAILABLE|_(DRIFT|REROUTED|MISM
  * seen before anything else is sent. A question or a failure needs the person,
  * so it outranks everything the review can continue from by itself.
  */
-function stopReason(ended: Ended[], answered: boolean): Error {
+function stopReason(ended: Ended[], answered: boolean, guarded: boolean): Error {
   ended = [...ended].sort((a, b) => PROVIDER_ROLES.indexOf(a.role!) - PROVIDER_ROLES.indexOf(b.role!));
   const errors = ended.map(e => e.error as Error);
   const budget = errors.find(e => e instanceof CardStop && !e.memory);
@@ -154,6 +176,8 @@ function stopReason(ended: Ended[], answered: boolean): Error {
   const failures = ended.filter(failed);
   const billing = failures.find(e => BILLING_STOP.test(errorMessage(e.error)));
   if (billing) return new CallFailure([billing]);
+  // Answering the other reviewer's question would launch both providers again.
+  if (guarded && failures.length) return new CallFailure(failures);
   // A question asked before the person answered another one is out of date.
   const questions = answered ? [] : ended.filter(e => e.error instanceof Question);
   if (questions.length) return clarification(questions, failures);
@@ -296,25 +320,6 @@ class ProviderClock {
 }
 
 const TICK_MS = 15_000;
-const ASLEEP_MS = 60_000;
-/**
- * The time without any the Mac spent asleep, which Date.now() includes. Closing
- * the lid must not use up a review's time limit. A running review reads this
- * every few seconds, so a much longer gap was sleep or a change of the clock.
- */
-class AwakeClock {
-  private last = Date.now();
-  private skipped = 0;
-  now(): number {
-    const time = Date.now();
-    const gap = time - this.last;
-    if (gap < 0 || gap > ASLEEP_MS) this.skipped += gap;
-    this.last = time;
-    return time - this.skipped;
-  }
-}
-
-/** What a provider is sent for one stage. The packet of data is always the last part. */
 export function planningPrompt({ goal, planning: p, phase, content, words, repair, checklist }: {
   goal: Pick<GoalPacket, 'goal' | 'constraints' | 'completionEvidence' | 'planningProfile' | 'planningLength' | 'unattended' | 'document'>;
   planning: Pick<PlanningProjection, 'context' | 'contextNotes' | 'answers'>;
@@ -348,6 +353,8 @@ interface Session {
   awake: AwakeClock;
   author: ProviderRole;
   clock: ProviderClock;
+  review?: ReviewClock;
+  saveTime?: (ms: number) => void;
 }
 interface StageCall { role: ProviderRole; phase: PlanningPhase; key: string; content: unknown }
 /** The calls of one stage. They may run at once, so they stop as one. */
@@ -442,16 +449,23 @@ export class PlanningRunner {
       const retryable = !messages.some(message => /^PLANNING_(MODEL|EFFORT)_UNAVAILABLE/.test(message));
       const shared = calls.length > 1 && messages.every(message => message === messages[0]);
       const agent = failedProvider(messages[0]!, shared ? null : calls[0]!.role);
+      const stopped = messages.includes('CALL_STOPPED');
+      const uncertain = run.goal?.councilPolicy === 3 && messages.some(m => !REPAIRABLE_OUTPUT.test(m.split(':', 1)[0]!));
       card = {
         id: `planning_error_${randomUUID()}`, kind: 'needs_input', ...(agent ? { agent } : {}),
-        title: 'Planning stopped with a partial or blocked result',
-        body: [
+        title: stopped ? 'Call stopped' : 'Planning stopped with a partial or blocked result',
+        body: stopped ? 'Completed answers are saved. Dependent steps are suspended. No replacement will be sent.' : [
           describePlanningFailure(messages[0]!, agent),
           ...(shared ? [] : messages.slice(1).map((message, i) => explainFailure(message, calls[i + 1]!.role) + ` (${message})`)),
         ].join('\n\n'),
-        actions: retryable ? ['Retry collaboration','Cancel'] : ['Cancel'],
+        actions: [
+          ...(uncertain && hasResult(run) ? [KEEP_PARTIAL] : []),
+          ...(!stopped && retryable ? ['Retry collaboration'] : []), 'Cancel'
+        ],
       };
     }
+    if (!(stop instanceof CardStop) && run.goal?.councilPolicy === 3 && card.actions.includes('Retry collaboration'))
+      card.body += ' A call with an unknown outcome may have run. Check its status before retrying. Retrying can duplicate usage.';
     // Codex can stop while its own question is still open. Keep one card: the
     // question if answering it continues the review, otherwise the reason.
     const open = this.store.projection(runId).actions.find(a => a.kind === 'needs_input');
@@ -503,6 +517,11 @@ export class PlanningRunner {
     const { goal, planning } = run;
     if (!goal?.unattended || !planning || run.actions.length || !(stop instanceof CallFailure)) return false;
     const messages = stop.calls.map(call => errorMessage(call.error));
+    // Only a confirmed malformed reply is eligible for an unattended retry.
+    if (goal.councilPolicy === 3 && stop.calls.some(({ role }) => {
+      const last = planning.attempts?.findLast(a => a.role === role);
+      return !last || !planning.steps.some(s => s.attemptId === last.id && s.phase === "output_rejected");
+    })) return false;
     // A rejected answer can quote the person's own words, which may be about signing in or money.
     if (messages.some(message => BILLING_STOP.test(message) || !REPAIRABLE_OUTPUT.test(message.split(':', 1)[0]!) && NEEDS_PERSON.test(message))) return false;
     const keys = stop.calls.map(call => planning.attempts?.findLast(a => a.role === call.role)?.key);
@@ -524,6 +543,33 @@ export class PlanningRunner {
     });
   }
 
+  private recordPreflight(runId: string, routes: Record<ProviderRole, PreflightResult>, subscriptionOnly: boolean, resume: boolean) {
+    const blocked = PROVIDER_ROLES.map(role => routes[role]).filter(r =>
+      !r.ok || (subscriptionOnly && r.billing.route !== 'subscription_allowance'));
+    const retryAt = resume ? resetTime(blocked) : null;
+    for (const role of PROVIDER_ROLES) {
+      const r = routes[role];
+      this.append(runId, 'system', blocked.includes(r) ? 'preflight_blocked' : 'preflight_passed', {
+        provider: role, billing: r.billing, card: {
+          id: `preflight_${role}`, kind: 'preflight', agent: role, title: `${role} is unavailable`,
+          body: retryAt
+            ? 'Subscription paused. While open, Quorum will recheck access at ' + new Date(retryAt).toISOString() + '.'
+            : r.remedy ?? 'This review requires existing subscription allowance. No credit fallback will be used.',
+          actions: ['Retry preflight','Cancel']
+        }
+      });
+    }
+    if (retryAt) {
+      const seq = this.store.projection(runId).seq;
+      this.options.resets?.schedule(runId, retryAt, () => {
+        const current = this.store.projection(runId);
+        if (!current.completedAt && current.seq === seq && current.state === 'preflight_blocked')
+          this.options.onReset?.(runId);
+      });
+    }
+    return !blocked.length;
+  }
+
   /** Returns whether the review should start again by itself. */
   private async execute(runId: string, executeModels: boolean, entry: ActivePlanning): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
@@ -543,17 +589,30 @@ export class PlanningRunner {
       // A restart, repair or user answer must not grant another full time
       // allowance. Only recorded provider work counts across pauses, and time
       // in which both providers worked counts once.
-      const maxMs = ((goal.stopConditions?.maxDurationMinutes ?? planningMinutes(goal.planningProfile, goal.planningLength)) +
+      const activeTime = goal.councilPolicy === 3;
+      const maxMs = activeTime && goal.stopConditions?.maxDurationMinutes == null ? Infinity :
+        ((goal.stopConditions?.maxDurationMinutes ?? planningMinutes(goal.planningProfile, goal.planningLength)) +
         (projection.planning.extraMinutes ?? 0)) * 60_000;
-      const remainingMs = maxMs - planningElapsedMs(projection.planning);
+      const previous = planningElapsedMs(projection.planning);
+      const remainingMs = Math.round(maxMs) - previous;
       if (remainingMs <= 0) {
         entry.controller.abort(new Error('PLANNING_TIME_LIMIT'));
         throw entry.controller.signal.reason;
       }
-      const subscriptionOnly = !!goal.autoCouncil || !!this.options.subscriptionOnly;
+      const subscriptionOnly = activeTime || !!goal.autoCouncil || !!this.options.subscriptionOnly;
       const port = entry.port = this.options.portFactory?.(runId, cwd) ?? realPlanningPort({ ...this.options, subscriptionOnly, ...(goal.planningModels ? { models: goal.planningModels } : {}) }, cwd, goal.planningProfile, goal.planningLength);
       const awake = new AwakeClock();
-      const deadline = awake.now() + remainingMs;
+      const deadline = activeTime ? Infinity : awake.now() + remainingMs;
+      const saveTime = (ms: number) => {
+        const current = this.store.projection(runId);
+        if (!current.completedAt && previous + ms > (current.planning?.activeMs ?? -1))
+          this.append(runId, 'coordinator', 'review_clock', { activeMs: previous + ms });
+      };
+      const review = activeTime ? new ReviewClock(runId, this.options.live,
+        Number.isFinite(remainingMs) ? remainingMs : null, () => {
+          entry.controller.abort(new Error('PLANNING_TIME_LIMIT'));
+          void closePort(entry).catch(() => {});
+        }, saveTime) : undefined;
       const watch = () => {
         const left = deadline - awake.now();
         if (left > 0) { timer = setTimeout(watch, Math.min(left, TICK_MS)); return; }
@@ -561,17 +620,13 @@ export class PlanningRunner {
         // The finally block awaits the same promise and propagates cleanup errors.
         void closePort(entry).catch(() => {});
       };
-      watch();
+      if (!activeTime) watch();
       const preflight = await port.preflight();
       if (entry.controller.signal.aborted) throw new Error('PLANNING_TIME_LIMIT');
-      for (const role of PROVIDER_ROLES) {
-        const r = preflight[role];
-        const ok = r.ok && (!subscriptionOnly || r.billing.route === 'subscription_allowance');
-        this.append(runId, 'system', ok ? 'preflight_passed' : 'preflight_blocked', { provider: role, billing: r.billing, card: { id: `preflight_${role}`, kind: 'preflight', agent: role, title: `${role} is unavailable`, body: r.remedy ?? 'This review requires existing subscription allowance. No credit fallback will be used.', actions: ['Retry preflight','Cancel'] } });
-      }
-      if (!executeModels || !PROVIDER_ROLES.every(role => preflight[role].ok && (!subscriptionOnly || preflight[role].billing.route === 'subscription_allowance'))) return false;
+      if (!this.recordPreflight(runId, preflight, subscriptionOnly, activeTime && executeModels) || !executeModels)
+        return false;
       const session: Session = {
-        runId, goal, cwd, port, deadline, awake, signal: entry.controller.signal,
+        runId, goal, cwd, port, deadline, awake: review?.awake ?? awake, ...(review ? { review, saveTime } : {}), signal: entry.controller.signal,
         author: this.options.synthesisRole ?? 'codex', clock: new ProviderClock(),
       };
       for (;;) {
@@ -586,9 +641,18 @@ export class PlanningRunner {
       const run = this.store.projection(runId);
       if (run.completedAt) return false;
       if (!entry.controller.signal.aborted) {
+        if (run.goal?.councilPolicy === 3 && error instanceof CallFailure && error.calls.length &&
+            error.calls.every(call => call.error instanceof SubscriptionHold)) {
+          this.recordPreflight(runId, (error.calls[0]!.error as SubscriptionHold).routes, true, true);
+          return false;
+        }
         if (this.retryAlone(runId, error)) return true;
         this.raise(runId, error);
       } else if (entry.controller.signal.reason?.message === 'PLANNING_TIME_LIMIT') {
+        if (run.goal?.councilPolicy === 3) {
+          this.append(runId, 'coordinator', 'review_expired', {});
+          return false;
+        }
         const saved = hasResult(run);
         this.raise(runId, new CardStop({ id: `timeout_${randomUUID()}`, kind: 'needs_input', title: 'Planning time limit reached', body: `Completed work is saved. No additional calls will start${saved ? '' : ', and there is no answer yet'}.`, actions: [...(saved ? [KEEP_PARTIAL] : []), MORE_TIME_ACTION, 'Cancel'] }));
       }
@@ -645,7 +709,7 @@ export class PlanningRunner {
         group.stopped = true;
         ended.push({ role: call.role, error });
         // Any other stop lets the call that is running finish: it is paid for.
-        if (BILLING_STOP.test(errorMessage(error))) group.abort.abort();
+        if (!s.review && BILLING_STOP.test(errorMessage(error))) group.abort.abort();
       },
     );
     while (waiting.length && !group.stopped) {
@@ -657,7 +721,7 @@ export class PlanningRunner {
     const answered = run.planning!.answers.length !== context;
     // Work from before the person's answer must not count as work done after it.
     if (answered || run.completedAt) outputs.clear();
-    const stop = ended.length ? stopReason(ended, answered) : answered ? CONTEXT_CHANGED : null;
+    const stop = ended.length ? stopReason(ended, answered, !!s.review) : answered ? CONTEXT_CHANGED : null;
     // Going round again would repeat a held call for as long as the question
     // is open. The person's answer continues the review instead.
     const held = stop === CONTEXT_CHANGED && !answered && run.actions.some(a => a.kind === 'needs_input');
@@ -674,6 +738,7 @@ export class PlanningRunner {
       const why = this.options.resourceReason?.();
       throw new CardStop({ id: `resource_${randomUUID()}`, kind: 'needs_input', title: 'Planning paused for system resources', body: `Memory pressure currently prevents new provider work. Completed work is saved.${why ? ` (${why})` : ''}`, actions: ['Retry collaboration','Cancel'] }, true);
     }
+    s.review?.check();
     if (s.signal.aborted) throw new Error('PLANNING_CANCELLED_OR_TIMED_OUT');
     const run = this.store.projection(s.runId);
     const p = run.planning!;
@@ -694,7 +759,7 @@ export class PlanningRunner {
   private async call(s: Session, call: StageCall, group: Group): Promise<unknown> {
     const { runId, goal } = s;
     const { role, phase, key, content } = call;
-    const signal = AbortSignal.any([s.signal, group.abort.signal]);
+    const groupSignal = AbortSignal.any([s.signal, group.abort.signal]);
     const round = phase === 'cross_review' && key.match(/:([0-9]+)$/)?.[1];
     const activity = round ? `cross_review:${round}` : phase;
     let rejected: { attemptId: string; notice: string } | undefined;
@@ -713,6 +778,8 @@ export class PlanningRunner {
       this.append(runId, 'coordinator', 'worker_started', { role, activity });
       this.append(runId, 'coordinator', 'work_claimed', { role, chargeBudget: true, activity, key, attemptId, ...(rejected ? { repairOf: rejected.attemptId } : {}) });
       const sessionTitle = planningSessionTitle(goal.goal, runId, phase, content, attempt);
+      const live = s.review?.start(attemptId, role);
+      const signal = live ? AbortSignal.any([groupSignal, live.signal]) : groupSignal;
       const begin = s.awake.now();
       s.clock.start(begin);
       let response: PlanningResponse | undefined;
@@ -720,12 +787,24 @@ export class PlanningRunner {
       try {
         response = await s.port.call({
           runId, role, phase, key, prompt, signal, sessionTitle,
+          ...(live ? { watch: live.watch } : {}),
           authorization: { id: `planning_auth_${randomUUID()}`, kind: 'user_goal', runId, providers: [role], recordedAt: new Date().toISOString() },
           projectName: goal.projectName ?? projectTitle(goal.goal),
           archiveStage: !goal.keepStageThreads,
           schema: planningSchema(phase, Boolean(goal.document)),
         });
       } catch (error) { failure = error; }
+      finally {
+        live?.end();
+        if (s.review) {
+          s.saveTime!(s.review.elapsed);
+          try { s.review.check(); } catch (error) { failure = error; }
+        }
+      }
+      if (live?.signal.aborted) {
+        response = undefined;
+        failure = new Error('CALL_STOPPED');
+      }
       // Nothing below waits, so the records of two calls never interleave.
       const end = s.awake.now();
       const durationMs = Math.max(0, end - begin);
@@ -1179,16 +1258,24 @@ export function planningSessionTitle(brief: string, runId: string, phase: Planni
   return `${title || 'Collaboration'} · ${labels[phase]}${revision ? ` ${revision}` : ''}${attempt > 1 ? ' (repair)' : ''} · ${runId.replace(/^run_/, '').slice(0, 8)}`;
 }
 
-/** One Codex and one Claude call may run at once. A stop from either ends both. */
+/** Subscription exhaustion stops its own live call. Billing integrity failures stop both. */
 export function realPlanningPort(options: PlanningOptions, cwd: string, profile: PlanningProfile = 'standard', length: PlanningLength = 'brief'): PlanningPort {
   const scrubbed = scrubProviderEnvironment(options.environment ?? process.env);
   let activeRunId = '';
   let billingStop: string | null = null;
   let closed = false;
   const running = new Map<ProviderRole, AbortController>();
+  const watches = new Map<ProviderRole, NonNullable<PlanningCall['watch']>>();
+  const exhausted = new Set<ProviderRole>();
+  const limit = (role: ProviderRole, reason: string) => {
+    if (!watches.has(role)) return stopBilling(reason);
+    exhausted.add(role);
+    stopCall(role);
+  };
   const stopCall = (role: ProviderRole) => {
     running.get(role)?.abort();
-    if (role === 'codex') void codex.interruptActiveTurn();
+    if (role === 'codex') void codex.interruptActiveTurn()
+      .then(() => codex.turnActive ? codex.close() : undefined).catch(() => {});
   };
   const stopBilling = (reason: string) => {
     billingStop ??= reason;
@@ -1199,24 +1286,35 @@ export function realPlanningPort(options: PlanningOptions, cwd: string, profile:
   };
   const assertOpen = (role: ProviderRole) => {
     if (billingStop) throw new Error(billingStop);
+    watches.get(role)?.check();
     if (closed || running.get(role)?.signal.aborted) throw new Error('PLANNING_CANCELLED');
   };
-  const codex = new CodexAppServerClient({ binary: options.codexBinary, cwd, env: scrubbed.env, advisorToolIsolation: true, projectRouting: true, assertCanStart: () => assertOpen('codex'), onNotification: message => {
+  const codex = new CodexAppServerClient({ binary: options.codexBinary, cwd, env: scrubbed.env, advisorToolIsolation: true, projectRouting: true, assertCanStart: () => assertOpen('codex'), onProgress: () => watches.get('codex')?.progress(), onNotification: message => {
     if (message.method === 'account/rateLimits/updated') {
       const limits = message.params?.rateLimits;
-      if (limits?.primary?.usedPercent >= 100 || limits?.secondary?.usedPercent >= 100 || limits?.rateLimitReachedType || limits?.spendControlReached === true) stopBilling('CODEX_SUBSCRIPTION_LIMIT_OR_SPEND_CONTROL');
+      if (limits?.spendControlReached === true) stopBilling('CODEX_SUBSCRIPTION_LIMIT_OR_SPEND_CONTROL');
+      else if (limits?.primary?.usedPercent >= 100 || limits?.secondary?.usedPercent >= 100 || limits?.rateLimitReachedType)
+        limit('codex', 'CODEX_SUBSCRIPTION_LIMIT_OR_SPEND_CONTROL');
     }
   }, onServerRequest: async message => {
     if (message.method === 'item/tool/requestUserInput') {
       if (!options.onCodexServerRequest) throw new Error('PLANNING_NATIVE_CLARIFICATION_HANDLER_REQUIRED');
-      return options.onCodexServerRequest(activeRunId, message);
+      const resume = watches.get("codex")?.waitForInput?.();
+      try { return await options.onCodexServerRequest(activeRunId, message); }
+      finally { resume?.(); }
     }
     if (message.method === 'item/permissions/requestApproval') return { permissions: {}, scope: 'turn', strictAutoReview: true };
     return { decision: 'decline' };
   } });
   const claude = new ClaudeAgentAdapter({ cwd, env: scrubbed.env, onMessage: raw => {
     const message = raw as any;
-    if (message.type === 'rate_limit_event' && (message.rate_limit_info?.status === 'rejected' || message.rate_limit_info?.isUsingOverage || message.rate_limit_info?.overageInUse)) stopBilling('CLAUDE_SUBSCRIPTION_LIMIT_OR_OVERAGE');
+    if (message.type === 'assistant' && !message.error && !message.parent_tool_use_id &&
+        message.message?.content?.some?.((p: any) => p.type === 'text' && p.text?.trim()))
+      watches.get('claude')?.progress();
+    if (message.type === 'rate_limit_event') {
+      if (message.rate_limit_info?.isUsingOverage || message.rate_limit_info?.overageInUse) stopBilling('CLAUDE_SUBSCRIPTION_LIMIT_OR_OVERAGE');
+      else if (message.rate_limit_info?.status === 'rejected') limit('claude', 'CLAUDE_SUBSCRIPTION_LIMIT_OR_OVERAGE');
+    }
   } });
   let profiles: Record<ProviderRole, { model: string; effortValue: string }> | null = null;
   const inspect = async () => {
@@ -1252,10 +1350,12 @@ export function realPlanningPort(options: PlanningOptions, cwd: string, profile:
       activeRunId = input.runId;
       const controller = new AbortController();
       running.set(role, controller);
+      if (input.watch) watches.set(role, input.watch);
       const abort = () => stopCall(role);
       input.signal.addEventListener('abort', abort, { once: true });
       try {
         const routes = await preflight();
+        if (input.watch && !billingStop) SubscriptionHold.check(routes);
         if (!billingStop && !PROVIDER_ROLES.every(r => routes[r].ok && (!options.subscriptionOnly || routes[r].billing.route === 'subscription_allowance'))) {
           stopBilling(`PLANNING_BILLING_STOP:${PROVIDER_ROLES.map(r => routes[r].predicate ?? routes[r].billing.route).join(',')}`);
         }
@@ -1275,19 +1375,22 @@ export function realPlanningPort(options: PlanningOptions, cwd: string, profile:
             authorization: input.authorization, model: profiles!.codex.model, effort: profiles!.codex.effortValue,
             executionProfile: 'planning', sandbox: 'read-only', outputSchema: input.schema,
             // The review's own remaining time, if shorter, wins via input.signal.
-            timeoutMs: codexCallMs(profile, length),
+            timeoutMs: input.watch ? null : codexCallMs(profile, length),
           });
           if (billingStop) throw new Error(billingStop);
+          if (exhausted.has(role)) throw new Error('CODEX_SUBSCRIPTION_LIMIT');
           return { session: { id: r.threadId, archived: r.archived === true, ...(r.projectId ? { projectId: r.projectId } : {}) }, output: r.text, usage: { ...r.usage, input: Math.max(0, r.usage.input-r.usage.cachedInput) }, usageComplete: r.usage.input > 0 || r.usage.output > 0, identity: { model: profiles!.codex.model, effort: profiles!.codex.effortValue, ...(r.reported ? { reported: r.reported } : {}) } };
         }
         const r = await claude.startBurst({ runId: input.runId, prompt: input.prompt, ...(input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}), systemPrompt: 'Planning with supplied context only. Never execute tools or modify files.', authorization: input.authorization, model: profiles!.claude.model, effort: profiles!.claude.effortValue, executionProfile: 'planning', readOnly: true, outputSchema: input.schema, maxTurns: 2, abortController: controller });
         if (billingStop) throw new Error(billingStop);
+        if (exhausted.has(role)) throw new Error('CLAUDE_SUBSCRIPTION_LIMIT');
         return { ...(r.sessionId ? { session: { id: r.sessionId } } : {}), output: r.structuredOutput ?? r.text, usage: r.usage, usageComplete: r.usage.input > 0 || r.usage.output > 0, identity: { model: profiles!.claude.model, effort: profiles!.claude.effortValue, ...(r.reported ? { reported: r.reported } : {}) } };
       } catch (error) {
         // A billing event can interrupt the adapter before it returns normally.
         if (billingStop) throw new Error(billingStop);
+        if (exhausted.has(role)) throw new Error(role.toUpperCase() + '_SUBSCRIPTION_LIMIT');
         throw error;
-      } finally { input.signal.removeEventListener('abort', abort); running.delete(role); }
+      } finally { input.signal.removeEventListener('abort', abort); running.delete(role); watches.delete(role); }
     },
     async close() { if (closed) return; closed = true; for (const c of running.values()) c.abort(); await codex.close(); },
   };

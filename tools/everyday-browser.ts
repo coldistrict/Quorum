@@ -86,7 +86,7 @@ try {
   // A long document gets the longer limit.
   await page.getByText("Context and limits").click();
   await page.locator('[name="documentText"]').fill("word ".repeat(1_200));
-  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[name="maxDurationMinutes"]')!.value === "25");
+  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[name="maxDurationMinutes"]')!.value === "");
   // A longer paste is refused, never cut short.
   await page.locator('[name="documentText"]').fill("x".repeat(100_001));
   await page.getByRole("button", { name: "Start review" }).click();
@@ -143,7 +143,7 @@ try {
   await sheet.getByLabel("Claude effort").selectOption("medium");
   await sheet.getByLabel("Keep going without me").check();
   await sheet.getByText("Context and limits").click();
-  assert.match(await sheet.locator(".limits-summary").innerText(), /25 min/);
+  assert.match(await sheet.locator(".limits-summary").innerText(), /No time limit/);
   await sheet.getByRole("group", { name: "Save finished answers to a folder" }).getByRole("button", { name: "Choose folder…" }).click();
   await sheet.getByText(library, { exact: true }).waitFor();
   await check(page, "composer-plan");

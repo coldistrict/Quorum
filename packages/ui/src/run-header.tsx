@@ -61,7 +61,8 @@ export function RunHeader({
   const calls = run.council?.attempts.length ?? Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
   const profile = run.goal?.planningProfile ?? "standard";
   const defaults = getPlanningLimits(profile);
-  const minutes = (run.goal?.stopConditions?.maxDurationMinutes ?? planningMinutes(profile, run.goal?.planningLength)) + (run.planning?.extraMinutes ?? 0);
+  const activeTime = run.goal?.councilPolicy === 3 || run.goal?.council?.version === 3;
+  const minutes = activeTime && run.goal?.stopConditions?.maxDurationMinutes == null ? null : (run.goal?.stopConditions?.maxDurationMinutes ?? planningMinutes(profile, run.goal?.planningLength)) + (run.planning?.extraMinutes ?? 0);
   const limit = run.planning
     ? run.goal?.usefulWorkBudget.combined ?? defaults.maxCalls
     : Object.values(run.budgets.provider).reduce((n, b) => n + b.limit, 0);
@@ -170,7 +171,7 @@ export function RunHeader({
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
           <span>Run details</span>
-          <small>{run.planning ? `${run.council ? "Council" : reviewKind(run)} · ${calls} of ${limit} calls · ${minutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
+          <small>{run.planning ? `${run.council ? "Council" : reviewKind(run)} · ${calls} of ${limit} calls · ${minutes === null ? "No time limit" : Math.ceil(minutes) + " min limit"}` : "Permissions, resources, limits, and diagnostics"}</small>
         </summary>
         <div class="run-details-body">
           {run.planning ? <>{!run.council && providerSummary}
@@ -228,7 +229,7 @@ export function RunHeader({
               : run.goal?.resourceMode === "serialized" ? "Codex and Claude take turns"
               : "Codex and Claude work at the same time when memory allows"}</span>
             {run.goal?.stopConditions?.maxDurationMinutes ? (
-              <span class="chip chip-muted">Stop: {run.planning ? minutes : run.goal.stopConditions.maxDurationMinutes} min</span>
+              <span class="chip chip-muted">Stop: {run.planning ? Math.ceil(minutes!) : run.goal.stopConditions.maxDurationMinutes} min</span>
             ) : null}
             {run.goal?.unattended ? <span class="chip chip-muted">Keeps going without you</span> : null}
             {run.goal?.workspace ? (

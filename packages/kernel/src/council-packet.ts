@@ -1,5 +1,6 @@
 import {
   NEW_COUNCIL_POLICY,
+  previewPolicy,
   effectivePlanning,
   type CouncilSource,
   type GoalPacket,
@@ -73,7 +74,7 @@ export function councilEvidence(run: RunProjection) {
 /** The pre-child preview and durable child must bind exactly the same limits. */
 export function councilSource(goal: GoalPacket, revision: string, contextVersion: number): CouncilSource {
   return goal.council ?? {
-    version: goal.autoCouncil ? goal.councilPolicy ?? 1 : NEW_COUNCIL_POLICY,
+    version: goal.autoCouncil ? goal.councilPolicy ?? 1 : previewPolicy(goal, NEW_COUNCIL_POLICY),
     runId: goal.runId,
     revision,
     contextVersion

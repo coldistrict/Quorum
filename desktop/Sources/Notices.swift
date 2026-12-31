@@ -5,13 +5,14 @@ import UserNotifications
 /// Refusing permission changes nothing else: the review is in history as usual.
 final class Notices: NSObject {
     enum Kind: String {
-        case finished, stopped
+        case finished, stopped, waiting
         case needsInput = "needs_input"
 
         var headline: String {
             switch self {
             case .finished: return "Review finished"
             case .needsInput: return "Review needs your input"
+            case .waiting: return "Review still working · Check progress"
             case .stopped: return "Review stopped"
             }
         }

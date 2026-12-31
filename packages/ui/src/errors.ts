@@ -12,7 +12,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   STALE_COUNCIL_DISCLOSURE: "Council limits changed. Reload and review the current limits before starting.",
   INVALID_PLANNING_PROFILE: "Choose Quick, Standard or Deep review.",
   INVALID_WORK_BUDGET: `Choose whole numbers up to ${PLANNING_PROFILES.deep.perProvider} calls each and ${PLANNING_PROFILES.deep.maxCalls} combined.`,
-  INVALID_MAX_DURATION_MINUTES: `Choose a whole number from 1 to ${PLANNING_PROFILES.deep.maxDurationMinutes} minutes.`,
+  INVALID_MAX_DURATION_MINUTES: `Enter 1 to 1,440 active minutes or leave the limit blank.`,
   PLANNING_BUDGET_TOO_SMALL: `Allow at least ${MIN_PLANNING_CALLS_PER_PROVIDER} calls per provider and ${MIN_COMBINED_PLANNING_CALLS} combined for the first document and both reviews.`,
   ATTACHMENT_TOO_LARGE: `A selected file exceeds the shared ${PLANNING_FILE_BUDGET_BYTES / 1000} KB limit. Choose a smaller file or paste an excerpt into your brief.`,
   ATTACHMENT_PROJECT_REQUIRED: "Choose the project folder containing your selected files.",
