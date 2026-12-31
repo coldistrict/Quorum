@@ -9,7 +9,7 @@ export interface ModelAuthorization {
   providers: ProviderRole[];
   recordedAt: string;
   /** Process-local lifetime of the committed Council claim. Never serialized. */
-  council?: { signal: AbortSignal; deadline: number };
+  council?: { signal: AbortSignal; deadline: number | null; watch?: import('@collab/contracts').CallWatch };
   /**
    * advisor_observation only: the exact durable ready-work claim, trigger
    * event, and purpose this one-use authorization is bound to.
@@ -68,9 +68,12 @@ export class ModelStartGuard {
     if (authorization.kind === "council") {
       if (advisorContext || authorization.providers.length !== 1 || !/^attempt_[a-f0-9-]{36}$/.test(authorization.id) ||
           !authorization.council || authorization.council.signal.aborted ||
-          !Number.isSafeInteger(authorization.council.deadline) || Date.now() >= authorization.council.deadline ||
+          (authorization.council.deadline === null
+            ? !authorization.council.watch
+            : !Number.isSafeInteger(authorization.council.deadline) || Date.now() >= authorization.council.deadline) ||
           this.consumedAuthorizations.has(authorization.id))
         throw new Error("MODEL_START_BLOCKED: invalid or reused Council authorization");
+      authorization.council?.watch?.check();
       this.consumedAuthorizations.add(authorization.id);
     }
     if (advisorContext) {

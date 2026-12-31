@@ -266,6 +266,7 @@ try {
       await set("workspace", folder);
       await tick('input[name="planningProfile"][value="deep"]');
       await expect.poll(() => surface.eval(`return document.querySelector('[name="autoCouncil"]')?.checked`)).toBe(true);
+      assert.match((await texts("#automatic-summary"))[0]!, /No per-answer cutoff/);
       if (t.mode === "opt-out") await tick('[name="autoCouncil"]', false);
       // Chosen each time, because the model of the last review is filled in.
       await set("claudeModel", t.fable ? "claude-fable-5-2" : "claude-opus-5-6");
@@ -283,7 +284,7 @@ try {
       const child = councilId(source.runId, original.revision);
       const get = () => app.store.projection(child);
       const linked = t.mode !== "opt-out" && t.mode !== "disagree";
-      const expectedState = t.error ? "failed" : t.mode === "cancel" ? "cancelled" : "completed_consensus";
+      const expectedState = t.mode === "no allowance" ? "waiting_user" : t.error ? "failed" : t.mode === "cancel" ? "cancelled" : "completed_consensus";
       if (linked) {
         await expect.poll(() => surface.eval(`return new URLSearchParams(location.search).get("run")`)).toBe(child);
         if (t.mode === "cancel") {
@@ -294,8 +295,15 @@ try {
         const run = get(),
           c = run.council!;
         assert.equal(run.goal!.workspace, source.goal!.workspace);
+        assert.equal(run.goal!.council?.version, 3);
+        for (const attempt of c.attempts)
+          assert.equal(attempt.deadline, null);
         assert.equal(run.goal!.planningModels?.claude?.model, t.fable ? "claude-fable-5-2" : "claude-opus-5-6");
-        if (t.error) assert.match(c.reason!, t.error);
+        if (t.mode === "no allowance") {
+          assert.equal(c.paused, true);
+          assert.equal(c.subscriptionPause?.resetAt, null);
+          await expect.poll(async () => (await texts(".council")).join(" ")).toMatch(/Subscription allowance is unavailable/);
+        } else if (t.error) assert.match(c.reason!, t.error);
         assert.equal(c.attempts.length, t.expected[0] + t.expected[1]);
         assert.equal(
           c.usedMs,

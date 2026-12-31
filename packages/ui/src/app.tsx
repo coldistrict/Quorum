@@ -8,9 +8,9 @@ import { read, useConnection } from "./connection.ts";
 import { openingWords } from "./document-field.tsx";
 import { DraftKeeper } from "./drafts.ts";
 import { PlanningView } from "./planning-view.tsx";
-import { Icon, humanize, runStatus } from "./ui.tsx";
+import { Icon, humanize, runStatus, Timer } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { COUNCIL_ROUNDS, REMEMBERED_CHOICES, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type Preferences, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { COUNCIL_ROUNDS, NEW_COUNCIL_POLICY, REMEMBERED_CHOICES, type ActionCard, type AgentActivityEntry, type AgentModelIdentity, type Preferences, type ProviderRole, type RunProjection } from "@collab/contracts";
 import { ActionDrawer } from "./actions.tsx";
 import { Composer, ComposerDialog, type ComposerProps } from "./composer.tsx";
 import { describeError } from "./errors.ts";
@@ -321,6 +321,7 @@ export function App() {
         .map((path) => path.trim())
         .filter(Boolean);
       const maxDurationMinutes = Number(form.get("maxDurationMinutes"));
+      const automatic = !legacyDemo && !document && form.get("planningProfile") === "deep" && form.has("autoCouncil");
       const response = await post("/api/runs", {
         goal: document ? brief : form.get("goal"),
         workflow: legacyDemo ? "execution" : "planning",
@@ -334,7 +335,7 @@ export function App() {
             planningLength: form.get("planningLength"),
           }),
           ...(form.has("unattended") ? { unattended: true } : {}),
-          ...(!document && form.get("planningProfile") === "deep" && form.has("autoCouncil")
+          ...(automatic
             ? { autoCouncil: { version: 1, effort: form.get("councilEffort"), rounds: COUNCIL_ROUNDS } } : {}),
           planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
@@ -366,7 +367,7 @@ export function App() {
             }
           : {}),
         mode: legacyDemo ? "fake" : "real",
-      });
+      }, !legacyDemo ? { councilDisclosure: NEW_COUNCIL_POLICY } : {});
       const body = await response.json();
       if (!response.ok) {
         setSubmitError(describeError(body.error, "Unable to start collaboration."));
@@ -703,6 +704,12 @@ export function App() {
                 onExport={actions.exportRun}
                 onReveal={actions.reveal}
               />
+              {opened.planning?.timeLimitReached && <p class="card" role="status">
+                Active review limit reached. Completed answers are saved. No further calls will start.
+              </p>}
+              <ReviewWait run={opened} onCancel={actions.cancelRun} onStop={async (id) => {
+                await runAction("stop-call", "This call is no longer running.", { id });
+              }} />
               {opened.goal?.continuation && <button type="button" class="parent-link" onClick={() => {
                 focusRun.current = true;
                 setSelectedRunId(opened.goal!.continuation!.runId);
@@ -749,4 +756,33 @@ export function App() {
       ) : null}
     </div>
   );
+}
+
+/** Acknowledging a check-in never restarts, extends or replaces the call. */
+function ReviewWait({ run, onCancel, onStop }: {
+  run: RunProjection; onCancel: () => void; onStop: (id: string) => Promise<void>;
+}) {
+  const [seen, setSeen] = useState<string[]>([]);
+  if (run.completedAt) return null;
+  if (run.queued && run.blockedBy) return <div class="card live-note waiting" role="status">
+    <strong>Waiting behind {run.blockedBy.title} · <Timer start={run.blockedBy.since}/></strong>
+    <span>A review without a limit may keep waiting indefinitely. Cancel here to withdraw this queued review.</span>
+  </div>;
+  return <>{run.waitingCalls?.map(c => {
+    const long = c.long && !seen.includes(c.id + "-long");
+    const key = c.id + (long ? "-long" : "-quiet");
+    if (!c.stopping && ((!c.quiet && !long) || seen.includes(key))) return null;
+    const name = c.role === "gemini" ? "Gemini" : c.role === "codex" ? "Codex" : "Claude";
+    return <div class="card live-note waiting" key={key} role="status">
+      <strong>{name} · {c.stopping ? "Stopping this call…" : long ? "30 minutes on this call" : "15 minutes without visible progress"}</strong>
+      {!c.stopping && <>
+        <span>The model may still be working. Quorum will keep waiting.</span>
+        <div class="run-primary-actions">
+          <button type="button" class="btn" onClick={() => setSeen(old => [...old, key, ...(c.quiet ? [c.id + "-quiet"] : [])])}>Keep waiting</button>
+          <button type="button" class="btn" onClick={() => void onStop(c.id)}>Stop this call</button>
+          <button type="button" class="btn" onClick={onCancel}>Cancel review</button>
+        </div>
+      </>}
+    </div>;
+  })}</>;
 }

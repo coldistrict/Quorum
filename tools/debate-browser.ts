@@ -95,7 +95,7 @@ try {
   const start = page.getByRole('button', { name: 'Start collaboration', exact: true });
   const mode = (name: string) => page.getByRole('radio', { name, exact: true });
   const fields = ['perProvider', 'combined', 'maxDurationMinutes'].map(name => page.locator(`[name=${name}]`));
-  const verifyLimits = async (...values: number[]) => {
+  const verifyLimits = async (...values: (number | string)[]) => {
     for (const [i, value] of values.entries()) await expect(fields[i]!).toHaveValue(String(value));
   };
   const checkLayout = async () => {
@@ -128,11 +128,11 @@ try {
   await settings.click();
   await files.fill(file);
   await expect(mode('Standard')).toBeChecked();
-  await verifyLimits(9, 16, 12);
+  await verifyLimits(9, 16, '');
   await mode('Quick').check();
-  await verifyLimits(6, 10, 10);
+  await verifyLimits(6, 10, '');
   await mode('Deep review').check();
-  await verifyLimits(30, 60, 120);
+  await verifyLimits(30, 60, '');
   await page.getByLabel('Automatic Gemini review').uncheck();
   await expect(page.getByText(/One file can use the full 160 KB/)).toBeVisible();
   await expect(files).toHaveValue(file);
@@ -141,7 +141,7 @@ try {
 
   // Invalid values block the submission even when the settings were folded away.
   for (const [i, field] of fields.entries()) {
-    await field.fill(String([31, 61, 121][i]));
+    await field.fill(String([31, 61, 1441][i]));
     await settings.click();
     await start.click();
     await expect(field).toBeVisible();
@@ -149,7 +149,7 @@ try {
     assert.equal(app.store.listRunIds().length, 0);
     await field.fill('');
   }
-  await expect(page.locator('.limits-summary')).toContainText('30 calls each · 60 combined · 120 min');
+  await expect(page.locator('.limits-summary')).toContainText('30 calls each · 60 combined · No time limit');
   await start.click();
   // Started with the real button: a goal that asks for turns would show one.
   await expect(page.locator('.live-note strong')).toHaveText('Codex and Claude are writing independent drafts');
@@ -202,7 +202,8 @@ try {
   assert.equal(run.goal!.autoCouncil, undefined);
   assert.equal(run.goal!.usefulWorkBudget.perProvider, 30);
   assert.equal(run.goal!.usefulWorkBudget.combined, 60);
-  assert.equal(run.goal!.stopConditions?.maxDurationMinutes, 120);
+  assert.equal(run.goal!.stopConditions?.maxDurationMinutes, null);
+  assert.equal(run.goal!.councilPolicy, 3);
   assert.ok(run.planning!.context.some(e => e.source === file && e.content === plan));
   assert.ok(run.planning!.debateStop);
   await expect(page.locator('.review-outcome')).toContainText('2 challenge rounds · 1 revision');
@@ -242,14 +243,15 @@ try {
   await mode('Deep review').check();
   await settings.click();
   await fields[1]!.fill('11');
+  await fields[2]!.fill('180');
   await mode('Standard').check();
-  await verifyLimits(9, 16, 12);
+  await verifyLimits(9, 16, '');
   await mode('Deep review').check();
   await page.keyboard.press('Escape');
   await open.click();
   await expect(goal).toHaveValue('Another review');
   await expect(mode('Deep review')).toBeChecked();
-  await verifyLimits(30, 11, 120);
+  await verifyLimits(30, 11, 180);
   disagree = true;
   await start.click();
   await expect(page.locator('.planning-status')).toContainText('Disagreement recorded');
@@ -257,6 +259,7 @@ try {
   // Models and effort start as they were for the last review.
   assert.deepEqual(second.goal!.planningModels, extraHigh);
   assert.equal(second.goal!.usefulWorkBudget.combined, 11);
+  assert.equal(second.goal!.stopConditions?.maxDurationMinutes, 180);
   assert.ok(second.planning!.revisionStop);
   assert.deepEqual(second.goal?.autoCouncil, { version: 1, effort: 'high', rounds: 2 });
   assert.equal(app.store.listRunIds().length, 2, 'Disagreement must not trigger Gemini');

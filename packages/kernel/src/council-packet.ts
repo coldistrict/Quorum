@@ -1,5 +1,9 @@
 import {
+  NEW_COUNCIL_POLICY,
+  previewPolicy,
   effectivePlanning,
+  type CouncilSource,
+  type GoalPacket,
   type CouncilPreview,
   type CouncilSelection,
   type CriticPhase,
@@ -67,6 +71,16 @@ export function councilEvidence(run: RunProjection) {
   );
 }
 
+/** The pre-child preview and durable child must bind exactly the same limits. */
+export function councilSource(goal: GoalPacket, revision: string, contextVersion: number): CouncilSource {
+  return goal.council ?? {
+    version: goal.autoCouncil ? goal.councilPolicy ?? 1 : previewPolicy(goal, NEW_COUNCIL_POLICY),
+    runId: goal.runId,
+    revision,
+    contextVersion
+  };
+}
+
 export function councilPacket(
   run: RunProjection,
   phase: CriticPhase,
@@ -130,12 +144,7 @@ export function councilPacket(
   const model = "gemini-4-neon-" + effort;
   const binding = {
     ...(format !== 1 ? { format } : {}),
-    source: goal.council ?? {
-      version: 1,
-      runId: run.runId,
-      revision: doc.revision,
-      contextVersion: planning.answers.length
-    },
+    source: councilSource(goal, doc.revision, planning.answers.length),
     revision: doc.revision,
     phase,
     evidence,

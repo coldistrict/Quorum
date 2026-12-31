@@ -7,7 +7,7 @@ import { redactSecrets } from "@collab/security";
 
 export interface Notice {
   runId: string;
-  kind: "finished" | "needs_input" | "stopped";
+  kind: "finished" | "needs_input" | "stopped" | "waiting";
   title: string;
 }
 
@@ -38,5 +38,6 @@ export function noticeKind(run: RunProjection): Notice["kind"] | null {
     const asks = Boolean(card.questions?.length || card.requiresDetailsFor?.length) || card.kind !== "needs_input";
     return asks ? "needs_input" : "stopped";
   }
+  if (run.waitingCalls?.some(c => !c.stopping && (c.quiet || c.long))) return "waiting";
   return run.council?.paused ? "stopped" : run.state === "waiting_user" ? "needs_input" : null;
 }

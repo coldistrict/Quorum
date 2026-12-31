@@ -7,8 +7,23 @@ import type {
   RunProjection
 } from "./index.ts";
 
+/** Change only new admissions on rollback. Saved goals always select their own policy. */
+export type CouncilPolicy = 1 | 2 | 3;
+export const NEW_COUNCIL_POLICY: CouncilPolicy = 3;
+export const COUNCIL_DISCLOSURE_HEADER = "x-quorum-council-policy";
+/** A new preview on a historical Deep review must not silently upgrade its budget. */
+export function previewPolicy(goal: RunProjection["goal"], latest: CouncilPolicy): CouncilPolicy {
+  return goal?.council?.version ?? (latest === 3 && goal?.councilPolicy !== 3 ? 2 : latest);
+}
+export const COUNCIL_MINUTES = 60;
+export const PRIMARY_MINUTES = 6;
+export const CONNECTION_TEST_MINUTES = 6;
+export function geminiMinutes(policy: CouncilPolicy) {
+  return policy === 2 ? 15 : 6;
+}
+
 export interface CouncilSource {
-  version: 1;
+  version: CouncilPolicy;
   runId: string;
   revision: string;
   contextVersion: number;
@@ -98,7 +113,9 @@ export interface CouncilAttempt {
   stage: CouncilStage;
   role: ProviderRole | "gemini";
   started: number;
-  deadline: number;
+  /** Legacy attempts used a wall-clock deadline. Policy 3 uses review-wide active time. */
+  deadline: number | null;
+  activeMs?: number;
   durationMs?: number;
   status: "active" | "ok" | "invalid" | "interrupted" | "blocked" | "timeout" | "failed" | "cancelled";
   identity?: PlanningCallIdentity;
@@ -129,9 +146,12 @@ export interface CouncilProjection {
   outcome?: { confirmed: boolean; rows: Disposition[] };
   attempts: CouncilAttempt[];
   usedMs: number;
+  /** Absent for the old one-hour budget. Null is an explicit unlimited review. */
+  allowanceMs?: number | null;
   primaryAuthorized: boolean;
   recoveryFor?: string;
   paused?: boolean;
+  subscriptionPause?: { resetAt: number | null };
   stage: CouncilStage | "authorize" | "recover" | "finish";
   reason?: string;
 }
@@ -339,12 +359,21 @@ export const GEMINI_GATES = {
   privacy: "Prompt logging and telemetry isolation are unverified."
 };
 export interface CriticReadiness {
+  resetAt?: number;
   fingerprint: string;
   blockers: string[];
   synthetic?: { at: string; model: string; runtime: string; passed: boolean };
 }
+/** Local to a single live call. Never serialized into prompts or stored events. */
+export interface CallWatch {
+  check(): void;
+  progress(): void;
+  waitForInput?(): () => void;
+}
 export interface CriticPort {
-  inspect(effort: CouncilSelection["effort"]): Promise<CriticReadiness>;
+  /** A previously tested binding can identify the packet. It never authorizes a send. */
+  cachedProof?(effort: CouncilSelection["effort"]): CriticReadiness | undefined;
+  inspect(effort: CouncilSelection["effort"], signal?: AbortSignal): Promise<CriticReadiness>;
   synthetic(
     effort: CouncilSelection["effort"],
     fingerprint: string,
@@ -353,6 +382,8 @@ export interface CriticPort {
   call(
     packet: CouncilPreview,
     attemptId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    deadline: number | null,
+    watch?: CallWatch
   ): Promise<{ output: string; identity: PlanningCallIdentity }>;
 }

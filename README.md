@@ -6,7 +6,7 @@ Quorum is a Mac app for reviewing a decision or plan with Codex and Claude. Give
 
 ![Quorum comparing Codex’s proposed cutoff with Claude’s plan for resumable batches](docs/images/cross-review.png)
 
-*The screenshots show the Mac app running a fictional migration review with simulated replies.*
+*The screenshots show a fictional migration review with simulated replies. They predate the optional time limit.*
 
 ## What the review catches
 
@@ -47,9 +47,17 @@ Use an **Apple silicon Mac** with macOS 14 or later, Xcode Command Line Tools, N
 ## Beyond a question
 
 - **Review a document you have.** Choose **A document I have** and paste it or open a text file. Both models check it. If they object, Codex suggests exact changes, both check those and your own version stays in the list.
-- **Ask for a full plan.** Under **Review settings**, **Full plan** raises the limit from 900 to 4,000 words and allows more time.
-- **Leave it running.** With **Keep going without me**, the models choose a sensible assumption instead of stopping to ask, and the answer lists each one. Money, sign-in and allowance problems still wait for you.
+- **Ask for a full plan.** Under **Review settings**, **Full plan** raises the word limit from 900 to 4,000.
+- **Leave it running.** With **Keep going without me**, the models choose a sensible assumption instead of stopping to ask, and the answer lists each one. Quorum can recheck an exhausted subscription at a known reset if the request was never sent. Sign-in issues and uncertain sends need your attention.
 - **Start building.** Quorum saves the finished plan in a project folder and opens Claude Code, Claude Desktop or Codex with an instruction to follow it. You review the instruction and send it yourself.
+
+## How long can reviewers take?
+
+**New reviews have no time limit by default.** Codex, Claude and Gemini can finish their answers, including revisions and final checks. Quorum checks in after 15 minutes without visible progress and after 30 minutes on a call even if it appears active. Silence can be normal. Choose **Keep waiting**, **Stop this call** or **Cancel review**. If you do nothing, Quorum keeps waiting.
+
+A stalled call can hold up the queue indefinitely. For a predictable stopping point, set **Active review time** under **Context and limits**. The whole review shares your limit, including Gemini Council. Five minutes of parallel work uses five minutes. Queue time, sleep and fully paused periods are excluded. [How Quorum measures time](docs/reviews.md#limits)
+
+Subscription limits, call and round budgets and the separate six-minute Gemini connection check still apply. Earlier reviews keep their original limits. Quorum uses the evidence you supply. More time does not give the reviewers access to experiments or external tools.
 
 ## Stay in control
 

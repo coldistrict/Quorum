@@ -63,6 +63,6 @@ npm start -- --open --subscription-only
 
 Keep the terminal open. Press Control-C there to stop. Without `--open`, the service prints a private, single-use URL. Its fragment is exchanged for a session cookie and removed. Set `COLLAB_STATE_DIR` for a separate history and `COLLAB_PORT` to request a port.
 
-[Open Duet.command](../Open%20Duet.command) also launches the browser version. It uses Duet’s default policy. On a history Quorum has adopted, Duet limits work to subscription-only planning. On separate older histories it can allow verified existing provider credits after subscription allowance runs out. Use the explicit flag above for subscription-only planning on a fresh history. Launching another window of an existing instance reuses that service.
+[Open Duet.command](../Open%20Duet.command) also launches the browser version. It uses Duet’s default policy. On a history Quorum has adopted, Duet limits work to subscription-only planning. New reviews from the current interface require subscription allowance. On separate older histories, legacy clients can still use verified existing provider credits after subscription allowance runs out. Use the explicit flag above for subscription-only planning on a fresh history. Launching another window of an existing instance reuses that service.
 
 [Verification and test commands](verification.md) · [Review guide](reviews.md) · [Back to Quorum](../README.md)

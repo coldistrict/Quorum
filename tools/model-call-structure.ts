@@ -105,7 +105,7 @@ export function auditAntigravity(name:string,source:string) {
       }
       if (callee === "officialAgent" || /(?:^|\.)agent$/.test(callee) && (!native || owner !== "dispatch" || callee !== "runtime.agent")) forbid();
       if (native && callee === "runtime.agent") {
-        if (!guard || args.join() !== "task,effort,signal,current.binding") forbid();
+        if (!guard || args.join() !== "task,effort,signal,current.binding,expires,watch") forbid();
         dispatch++;
       }
       if (native && owner === "dispatch" && callee==="assertSafe" && args[0]?.includes("!current.blockers.length&&current.fingerprint===fingerprint") && args[0]?.includes("current.synthetic?.passed")) guard++;
@@ -118,7 +118,10 @@ export function auditAntigravity(name:string,source:string) {
       }
       if (native && callee.endsWith(".stdin.end") && (owner!=="nativeSession" || args.length))forbid();
       if (native && callee.endsWith(".stdin.write")) {
-        if (owner!=="rpc" || args.join()!=="input") forbid();
+        const block = node.parent.parent;
+        if (owner!=="rpc" || args.join()!=="input" || !ts.isBlock(block) ||
+            block.statements[block.statements.indexOf(node.parent as ts.Statement)-1]?.getText(tree).replace(/\s/g,"") !==
+              "if(send){if(send.expires!==null)assertSafe(Date.now()<send.expires);elsesend.watch!.check();}") forbid();
         stdin++;
       }
     }
@@ -127,7 +130,7 @@ export function auditAntigravity(name:string,source:string) {
   visit(tree,"");
   if (native && (start!==1 || stdin!==1 || dispatch!==1 || guard!==1 || sessionGuard!==1 ||
     methods.join("|")!=='"initialize"|"session/new"|"session/set_config_option"|"session/prompt"|"session/close"' ||
-    sessions.join("|")!=='officialEvidence:effort,deadline()|officialAgent:effort,signal,{task,binding}' ||
+    sessions.join("|")!=='officialEvidence:effort,probeDeadline(signal)|officialAgent:effort,signal,{task,binding,expires,watch}' ||
     probes.join("|") !== '"/usr/bin/codesign":["--verify","--strict","-R=anchorapplegenericandcertificateleaf[subject.OU]=EQHXZ8M8AV",binary]|binary:["--version"]|binary:[...flags,"login","--status"]|binary:[...flags,"models"]|binary:[...flags,"usage","--json"]' ||
     !/useG1Credits\s*:\s*false/.test(source) || /--dangerously-skip-permissions|useG1Credits\s*:\s*true/.test(source))) forbid();
 }

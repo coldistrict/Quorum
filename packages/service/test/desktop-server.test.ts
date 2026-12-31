@@ -133,6 +133,30 @@ describe("private desktop access", () => {
 });
 
 describe("packaged defaults", () => {
+  it.each([undefined, "1", "2", "3", "4", "2, 1"])("binds only a current automatic disclosure (%s)", async disclosure => {
+    const { app, port } = await start();
+    const { headers } = await signIn(port, app.sessions.launchCapability());
+    const reply = await call(port, "/api/runs", {
+      method: "POST",
+      headers: { ...headers, ...(disclosure ? { "X-Quorum-Council-Policy": disclosure } : {}) },
+      body: {
+        goal: "Check consent", planningProfile: "deep", autoCouncil: { version: 1, effort: "high" },
+        // A request-body field cannot grant itself the longer reservation.
+        councilPolicy: 2
+      }
+    });
+    if (disclosure && !["1", "2", "3"].includes(disclosure)) {
+      expect(reply.status).toBe(400);
+      expect(app.store.listRunIds()).toHaveLength(0);
+      return;
+    }
+    expect(reply.status).toBe(201);
+    expect(reply.body.goal.councilPolicy).toBe(disclosure === "3" ? 3 : disclosure === "2" ? 2 : undefined);
+    await expect.poll(() => app.store.listRunIds().length).toBe(2);
+    const id = app.store.listRunIds().find(id => id !== reply.body.runId)!;
+    expect(app.store.projection(id).goal!.council?.version).toBe(Number(disclosure ?? 1));
+  });
+
   it("disables only Gemini when its runtime is not set up", async () => {
     const { app } = await start({ planning: { codexBinary: "/unused", portFactory: () => fixturePort() } });
     const id = app.coordinator.createRun({

@@ -219,6 +219,8 @@ export interface GoalPacket {
   workflow?: "planning" | "execution" | "council";
   council?: import("./council.ts").CouncilSource;
   autoCouncil?: import("./council.ts").AutoCouncil;
+  /** Version 3 covers the entire review. Absent and v2 preserve older limits. */
+  councilPolicy?: 2 | 3;
   projectContext?: string | null;
   projectName?: string;
   keepStageThreads?: boolean;
@@ -400,6 +402,8 @@ export type KernelEventType =
   | "council_finished"
   | "planning_context"
   | "planning_step"
+  | "review_clock"
+  | "review_expired"
   | "debate_finished"
   | "document_supplied"
   | "document_posted"
@@ -492,6 +496,9 @@ export interface BudgetProjection {
 export interface RunProjection {
   /** Sent to the interface while a review waits for its turn. Never stored. */
   queued?: boolean;
+  /** Ephemeral desktop state. Never replayed as a live provider. */
+  blockedBy?: { title: string; since: number };
+  waitingCalls?: Array<{ id: string; role: ProviderRole | "gemini"; quiet: boolean; long: boolean; stopping: boolean }>;
   /** Sent while a review paused for memory will continue by itself. Never stored. */
   waitingForMemory?: boolean;
   /** Sent once a copy of the answer is in the person's folder, or could not be put there. Never stored. */
@@ -669,6 +676,9 @@ export interface PlanningAttempt {
   repairOf?: string;
 }
 export interface PlanningProjection {
+  /** Last durable active-time checkpoint, including unfinished calls. */
+  activeMs?: number;
+  timeLimitReached?: boolean;
   context: PlanningEvidence[];
   contextNotes: string[];
   /** Older runs only recorded steps. A claim persists even if a call is interrupted. */
@@ -711,8 +721,8 @@ export interface PlanningProjection {
  * While both providers work at once the time counts once. Reviews recorded when
  * calls ran one after the other have no elapsedMs, and their durations add up.
  */
-export function planningElapsedMs(planning: Pick<PlanningProjection, "steps">): number {
-  return planning.steps.reduce((ms, step) => step.phase === "usage"
+export function planningElapsedMs(planning: Pick<PlanningProjection, "steps" | "activeMs">): number {
+  return planning.activeMs ?? planning.steps.reduce((ms, step) => step.phase === "usage"
     ? ms + Math.max(0, step.elapsedMs ?? step.durationMs) : ms, 0);
 }
 

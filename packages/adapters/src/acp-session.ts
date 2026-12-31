@@ -67,7 +67,7 @@ export class NeonSession {
   private submitted = "";
   private echoed = 0;
   private state: "opening" | "ready" | "sent" | "done" = "opening";
-  constructor(readonly effort: Effort) {}
+  constructor(readonly effort: Effort, private readonly onProgress?: () => void) {}
   open(result: any) {
     const tier = result?._meta?.antigravity?.tier;
     assertSafe(
@@ -174,6 +174,7 @@ export class NeonSession {
           const id = update.messageId ?? null;
           if (this.messageId === undefined) this.messageId = id;
           assertSafe(this.messageId === id);
+          if (update.content.text.trim() && !this.output.endsWith(update.content.text)) this.onProgress?.();
           this.output += update.content.text;
           assertSafe(Buffer.byteLength(this.output) <= 65536);
         }

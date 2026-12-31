@@ -45,7 +45,7 @@ for (const key of Object.keys(proof))
     expect(info.blockers.length).toBeGreaterThan(0);
     await expect(f.port.synthetic("high", info.fingerprint)).rejects.toThrow();
     await expect(
-      f.port.call(packet(info.fingerprint), newId("attempt"), new AbortController().signal)
+      f.port.call(packet(info.fingerprint), newId("attempt"), new AbortController().signal, Date.now() + 900_000)
     ).rejects.toThrow();
     expect(f.agent).not.toHaveBeenCalled();
   });
@@ -54,24 +54,42 @@ it("separates explicit synthetic approval, drift checks and one-use dispatch", a
   const f = start();
   const { fingerprint } = await f.port.inspect("high");
   const signal = new AbortController().signal;
-  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal)).rejects.toThrow();
+  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal, Date.now() + 900_000)).rejects.toThrow();
   expect(f.agent).not.toHaveBeenCalled();
   const ready = await f.port.synthetic("high", fingerprint);
   expect(ready.synthetic?.passed).toBe(true);
   expect(f.agent.mock.calls[0]![0]).not.toContain("bounded test");
   expect(f.record).toHaveBeenCalledTimes(1);
   const id = newId("attempt");
-  expect((await f.port.call(packet(fingerprint), id, signal)).identity).toEqual({
+  expect((await f.port.call(packet(fingerprint), id, signal, Date.now() + 900_000)).identity).toEqual({
     model,
     effort: "high",
     reported: { model, effort: "high" }
   });
-  await expect(f.port.call(packet(fingerprint), id, signal)).rejects.toThrow();
+  await expect(f.port.call(packet(fingerprint), id, signal, Date.now() + 900_000)).rejects.toThrow();
   f.set({ ...proof, binding: "changed" });
-  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal)).rejects.toThrow();
+  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal, Date.now() + 900_000)).rejects.toThrow();
   f.set({ ...proof, quota: false });
-  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal)).rejects.toThrow();
+  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal, Date.now() + 900_000)).rejects.toThrow();
   expect(f.agent).toHaveBeenCalledTimes(2);
+});
+it("refuses an expired prompt even when the abort timer has not fired during a probe", async () => {
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const agent = vi.fn(async () => '{"check":"neon"}');
+  const port = guardedCritic({
+    probe: async () => { now += 1_000; return proof; },
+    agent
+  });
+  try {
+    const { fingerprint } = await port.inspect("high");
+    await port.synthetic("high", fingerprint);
+    const signal = new AbortController().signal;
+    await expect(port.call(packet(fingerprint), newId("attempt"), signal, now + 1_000)).rejects.toThrow();
+    expect(agent).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 it("does not repeat a connection test when two tabs approve the same session", async () => {
   const f = start();
@@ -94,7 +112,7 @@ it("keeps failed synthetic checks disabled and honors abort before launch", asyn
   await expect(f.port.synthetic("high", fingerprint)).rejects.toThrow();
   expect(f.record.mock.calls[0]![0].passed).toBe(false);
   await f.port.synthetic("high", fingerprint);
-  await expect(f.port.call(packet(fingerprint), newId("attempt"), controller.signal)).rejects.toThrow();
+  await expect(f.port.call(packet(fingerprint), newId("attempt"), controller.signal, Date.now() + 900_000)).rejects.toThrow();
   expect(f.agent).toHaveBeenCalledTimes(2);
 });
 it("does not infer effective safety or billing from metadata windows", () => {
@@ -210,10 +228,10 @@ it("rechecks a rounded report before dispatch and still requires the credit opt-
   const { fingerprint } = await f.port.inspect("high");
   const signal = new AbortController().signal;
   await f.port.synthetic("high", fingerprint);
-  await f.port.call(packet(fingerprint), newId("attempt"), signal);
+  await f.port.call(packet(fingerprint), newId("attempt"), signal, Date.now() + 900_000);
   display[1]![2] = "100%";
   f.set({ ...proof, quota: positiveAllowance(report()) });
-  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal)).rejects.toThrow();
+  await expect(f.port.call(packet(fingerprint), newId("attempt"), signal, Date.now() + 900_000)).rejects.toThrow();
   display[1]![2] = "101%";
   f.set({ ...proof, quota: positiveAllowance(report()), noCredits: false });
   const blocked = await f.port.inspect("high");
@@ -414,7 +432,7 @@ it("invalidates synthetic approval after a failed session or a temporary quota l
   await f.port.synthetic("high", fingerprint);
   f.agent.mockRejectedValueOnce(new Error("interrupted"));
   await expect(
-    f.port.call(packet(fingerprint), newId("attempt"), new AbortController().signal)
+    f.port.call(packet(fingerprint), newId("attempt"), new AbortController().signal, Date.now() + 900_000)
   ).rejects.toThrow();
   expect((await f.port.inspect("high")).synthetic).toBeUndefined();
   await f.port.synthetic("high", fingerprint);
@@ -433,8 +451,11 @@ it("audits all supported metadata sites and one guarded stdin-only agent site", 
     source.replace('"--gemini-dir"', '"--gemini-dir",task'),
     source.replace('"--disable-telemetry"', '"--unknown"'),
     source.replace("!googleBlockers(proof).length", "true"),
-    source.replace("nativeSession(effort, deadline())", "nativeSession(effort,deadline(),{task,binding})"),
+    source.replace("nativeSession(effort, probeDeadline(signal))", "nativeSession(effort,probeDeadline(signal),{task,binding})"),
     source.replace("child.stdin.write(input)", "child.stdin.write(task)"),
+    source.replace("Date.now() < send.expires", "true"),
+    source.replace("send.watch!.check();", ""),
+    source.replace("signal, current.binding, expires", "signal, current.binding, Infinity"),
     source + '\nrpc("session/prompt",{});',
     source + "\nspawn(binary,[]);",
     source + "\nconst again = officialAgent;",

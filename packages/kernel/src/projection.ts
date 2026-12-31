@@ -100,6 +100,15 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
       next.state = "starting";
       break;
     }
+    case "review_clock":
+      if (next.goal?.councilPolicy !== 3 || !next.planning || next.completedAt ||
+          event.actor !== "coordinator" || !Number.isSafeInteger(payload.activeMs) ||
+          payload.activeMs < (next.planning.activeMs ?? 0) ||
+          (next.goal.stopConditions?.maxDurationMinutes != null &&
+            payload.activeMs > Math.round(next.goal.stopConditions.maxDurationMinutes * 60_000)))
+        throw new Error("Invalid active review time");
+      next.planning.activeMs = payload.activeMs;
+      break;
     case "preflight_passed":
       if (payload.billing && provider(payload.billing.provider)) {
         const role = payload.billing.provider as ProviderRole;
@@ -317,6 +326,14 @@ function advance(next: RunProjection, event: StoredEvent): RunProjection {
       }
       break;
     }
+    case "review_expired":
+      if (next.goal?.councilPolicy !== 3 || !next.planning || next.completedAt ||
+          event.actor !== "coordinator" || !next.goal.stopConditions?.maxDurationMinutes ||
+          (next.planning.activeMs ?? 0) < Math.round(next.goal.stopConditions.maxDurationMinutes * 60_000))
+        throw new Error("Review has active time remaining");
+      next.planning.timeLimitReached = true;
+      next.actions = [];
+      // Fall through to whole-review cancellation.
     case "cancelled":
       next.state = "cancelled";
       for (const role of PROVIDER_ROLES) next.workers[role].state = "cancelled";

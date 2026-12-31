@@ -1,5 +1,5 @@
 import { antigravity } from "@collab/adapters";
-import { answerMarkdown, BUILD_APPS, buildPrompt, effectivePlanning, outlineRun, type BuildApp, type CriticPort, type FolderPurpose } from "@collab/contracts";
+import { answerMarkdown, BUILD_APPS, buildPrompt, COUNCIL_DISCLOSURE_HEADER, effectivePlanning, outlineRun, type BuildApp, type CriticPort, type FolderPurpose } from "@collab/contracts";
 import { councilId, fields } from "@collab/kernel";
 import { chosenFolder, fileTitle, PreferenceStore, writeAnswer } from "./answers.ts";
 import { buildLink, openDesktopStep, openLink, revealInFinder } from "./desktop.ts";
@@ -384,7 +384,9 @@ export function createCollabServer(options: CollabServerOptions) {
       if (next && store.projection(next).goal) run = projectionForView(next) as RunProjection;
     }
     const kind = noticeKind(run);
-    const key = kind && [kind, run.actions.at(-1)?.id ?? run.completedAt ?? run.seq].join(" ");
+    const key = kind === "waiting" ? run.waitingCalls!.filter(c => c.long || c.quiet)
+      .map(c => c.id + (c.long ? "-long" : "-quiet")).join(" ")
+      : kind && [kind, run.actions.at(-1)?.id ?? run.completedAt ?? run.seq].join(" ");
     if (!kind || !key || noted.get(run.runId) === key) return;
     noted.set(run.runId, key);
     options.onNotice({ runId: run.runId, kind, title: shortTitle(run.goal?.goal ?? "") });
@@ -443,7 +445,13 @@ export function createCollabServer(options: CollabServerOptions) {
     return {
       ...projection,
       ...(projection.council ? {planning:effectivePlanning(projection)} : {}),
-      ...(slot?.waiting(runId) ? { queued: true } : {}),
+      ...(slot?.waiting(runId) ? {
+        queued: true,
+        ...(slot.current ? { blockedBy: {
+          title: shortTitle(store.projection(slot.current).goal?.goal ?? ""), since: slot.since
+        } } : {})
+      } : {}),
+      ...(!projection.completedAt ? { waitingCalls: coordinator.live.list(runId) } : {}),
       ...(memory.has(runId) ? { waitingForMemory: true } : {}),
       ...savedAnswer(runId),
       overhead: composeOverheadView(projection, store.usageRecords(runId)),
@@ -706,12 +714,20 @@ export function createCollabServer(options: CollabServerOptions) {
       if (request.method === "POST" && url.pathname === "/api/runs") {
         sessionFor(request, true);
         const input = (await readBody(request)) as CreateRunInput;
-        const runId = coordinator.createRun(input);
+        const runId = coordinator.createRun(input, false, request.headers[COUNCIL_DISCLOSURE_HEADER]);
         // Let the run reach the queue, so the reply says whether it is waiting.
         await null;
         publish(runId);
         json(response, 201, projectionForView(runId));
         return;
+      }
+      const stopCall = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)\/stop-call$/);
+      if (request.method === "POST" && stopCall) {
+        sessionFor(request, true);
+        const body = await readBody(request, 512);
+        fields(body, "id");
+        coordinator.live.stop(stopCall[1]!, body.id);
+        return json(response, 200, projectionForView(stopCall[1]!));
       }
       const councilMatch = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)\/council\/(preview|consent|import|authorize|inspect|synthetic)$/);
       if (request.method === "POST" && councilMatch) {
@@ -720,7 +736,7 @@ export function createCollabServer(options: CollabServerOptions) {
         const action = councilMatch[2];
         const body = await readBody(request, action === "import" ? 410_000 : 16_384);
         const runner = coordinator.council;
-        if (action === "preview") return json(response,200,await runner.preview(id,body));
+        if (action === "preview") return json(response,200,await runner.preview(id,body,request.headers[COUNCIL_DISCLOSURE_HEADER] ?? "1"));
         if (action === "inspect") {
           fields(body,"effort");
           return json(response,200,await runner.inspect(id,body.effort));

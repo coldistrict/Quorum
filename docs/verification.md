@@ -46,6 +46,10 @@ The [measurement tool](../tools/measure-desktop.ts) uses synthetic history and s
 
 ## What was exercised
 
+For the optional time limit, [controlled-clock tests](../packages/service/test/review-clock.test.ts) exercise 125-minute initial calls and 96 minutes of Council work through automatic and preview-approved paths. They check time carried into Council, expiry during a silent call, user input, cancellation, subscription resets, queue release and replay after interruption. [Earlier deadline tests](../packages/service/test/council-timing.test.ts) cover version 1 and 2 history.
+
+A separate subscription-only check used isolated histories with the packaged service and browser composer. Eleven short live reviews reached agreement, including three automatic Gemini High critiques. Two more checks stopped one live call and cancelled a review. Each had one active provider. A preliminary probe that assumed parallel dispatch was excluded and replaced with a fresh prompt. These checks establish that the provider paths worked. Long durations, outages, sleep and expiry were tested with controlled timing.
+
 In the December 2026 source check on Apple silicon, the production build, [runtime pins](../pin-manifest.json), dispatch audit, workspace tests and six Chromium suites passed. All 33 packaged checks passed. Each browser engine passed 23 Council scenarios with zero live model starts. Duet also opened with a temporary history and exchanged its single-use link. No review was submitted to a provider.
 
 The [screenshots](images) show the packaged Mac test window and its real review interface. The service used synthetic provider responses and a disposable SQLite history. The migration example illustrates how the review changes a plan. It is not a measured provider result.

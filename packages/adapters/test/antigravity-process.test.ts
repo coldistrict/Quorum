@@ -256,7 +256,7 @@ it("drives a private ACP session through inspection, synthetic consent and a sin
     effort: "xhigh",
     model: "gemini-4-neon-xhigh"
   } as CouncilPreview;
-  const reply = await port.call(packet, newId("attempt"), new AbortController().signal);
+  const reply = await port.call(packet, newId("attempt"), new AbortController().signal, Date.now() + 900_000);
   expect(reply.output).toBe('{"check":"neon"}');
   expect(fake.tasks).toEqual([expect.stringContaining("synthetic format check"), "packet fixture"]);
   expect(fake.methods.filter((m) => m === "initialize")).toHaveLength(
